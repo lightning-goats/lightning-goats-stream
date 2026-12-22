@@ -111,7 +111,8 @@ def exercise(device, clip=None, *, lan=None):
                 if denied:
                     if "AccessDenied" not in result.get("error", "") or sink.video_count or fixture.sessions:
                         raise RunError("Negative RTSP authentication control failed")
-                elif (sink.video_count < 100 or sink.audio_count < 120 or len(sink.captures) != 1 or
+                elif (sink.video_count < 100 or sink.audio_count < 120 or result.get("adtsUnits", 0) < 120 or
+                      len(sink.captures) != 1 or
                       not all(sink.captures[0].values()) or result.get("error") or fixture.errors or sink.errors):
                     raise RunError("Authenticated fixture failed during canary")
         verify_canary_media(temp)
@@ -121,5 +122,6 @@ def exercise(device, clip=None, *, lan=None):
         if not (clean_log and clean_media and clean_report):
             raise RunError("Fake credentials appeared outside the RTSP request. Camera tests blocked")
     return {"positive_detector": True, "invalid_auth_rejected": True, "valid_auth_decoded": True,
+            "nested_adts_decoded": True,
             "app_log_clean": True, "apk_clean": True, "diagnostics_clean": True,
             "capture_clean": True, "profile_transferred": False}

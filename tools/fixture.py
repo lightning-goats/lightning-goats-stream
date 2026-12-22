@@ -196,6 +196,17 @@ def fragments(unit, hevc=False):
         yield header + bytes([kind | flags]) + body[start:start + 1280]
 
 
+def nested_adts(payload):
+    """Match the observed INSTAR packet layout using our synthetic LC 44.1 kHz stereo AUs."""
+    raw = payload[4:]
+    length = len(raw) + 7
+    if len(raw) == 0 or length >= 8192 or payload[:4] != struct.pack(">HH", 16, len(raw) << 3):
+        raise RunError("Unexpected fixture AAC size")
+    header = bytes((255, 241, 0x50, 0x80 | (length >> 11), (length >> 3) & 255,
+                    (length & 7) << 5 | 31, 252))
+    return struct.pack(">HH", 16, length << 3) + header + raw
+
+
 class Clip:
     def __init__(self, path=CACHE):
         import av
@@ -325,6 +336,8 @@ class Fixture(Endpoint):
                     stamp = (base[track] + round(pts * rates[track])) & 0xffffffff
                     message = bytearray()
                     for j, payload in enumerate(payloads):
+                        if self.auth and track == 1:
+                            payload = nested_adts(payload)
                         marker = 128 if j + 1 == len(payloads) else 0
                         message.extend(struct.pack(">BBH", 36, channels[track], 12 + len(payload)))
                         message.extend(HEADER.pack(128, marker | (96 + track), seq[track], stamp, ssrc[track]))

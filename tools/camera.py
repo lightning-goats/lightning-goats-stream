@@ -17,7 +17,8 @@ def require_canary():
         raise RunError("Run the disposable credential checks before connecting to INSTAR") from None
     if result.get("apk_sha256") != hashlib.sha256(APK.read_bytes()).hexdigest() or not all(
             result.get(field) is True for field in ("positive_detector", "invalid_auth_rejected",
-            "valid_auth_decoded", "app_log_clean", "apk_clean", "diagnostics_clean", "capture_clean")):
+            "valid_auth_decoded", "nested_adts_decoded", "app_log_clean", "apk_clean", "diagnostics_clean",
+            "capture_clean")):
         raise RunError("Canary evidence does not match the debug APK")
     return result
 

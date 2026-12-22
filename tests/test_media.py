@@ -1,4 +1,5 @@
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
@@ -8,7 +9,8 @@ import qrcode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_transport import check
-from fixture import generate
+from device import RunError
+from fixture import generate, nested_adts
 from measurements import display_window, receiver_latency
 from reporting import check_window
 from run_g1 import trial_plan
@@ -16,6 +18,18 @@ from wire import decode_qr, decoded, flash_tone, packet_summary, span_ms, TEST_C
 
 
 class MediaSuite(unittest.TestCase):
+    def test_canary_adts_includes_two_consistent_frame_sizes(self):
+        for n in (1, 512, 2041, 8184):
+            block = bytes(n)
+            packet = nested_adts(struct.pack(">HH", 16, n << 3) + block)
+            self.assertEqual(struct.unpack(">HH", packet[:4]), (16, (n + 7) << 3))
+            self.assertEqual(packet[4:7], b"\xff\xf1\x50")
+            self.assertEqual((int.from_bytes(packet[7:10], "big") >> 5) & 8191, n + 7)
+            self.assertEqual(packet[11:], block)
+        for bad in (b"", b"\0\x10\0\x20z", struct.pack(">HH", 16, 8185 << 3) + bytes(8185)):
+            with self.assertRaises(RunError):
+                nested_adts(bad)
+
     def test_good_and_deliberately_bad_sources(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "known.mp4"

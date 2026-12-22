@@ -74,7 +74,7 @@ internal class Rtsp(
             controls[target] = reader
         }
         val play = request("PLAY", uri)
-        val offset = if (timeline.originNs == 0L) 0L else timeline.nowUs() + 240_000L
+        val offset = timeline.inputEpochUs()
         for (part in play.headers["rtp-info"].orEmpty().split(',')) {
             val params = part.split(';').associate { it.substringBefore('=').trim().lowercase() to it.substringAfter('=') }
             val stamp = params["rtptime"]?.toLongOrNull() ?: continue

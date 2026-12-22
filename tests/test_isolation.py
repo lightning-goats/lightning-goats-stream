@@ -71,6 +71,10 @@ class IsolationTests(unittest.TestCase):
                 with self.assertRaises(RunError):
                     camera.require_canary()
                 (path / ".private/canary.json").write_text(json.dumps(record))
+                with self.assertRaises(RunError):
+                    camera.require_canary()
+                record["nested_adts_decoded"] = True
+                (path / ".private/canary.json").write_text(json.dumps(record))
                 self.assertEqual(camera.require_canary(), record)
                 fake.write_bytes(b"new build")
                 with self.assertRaises(RunError):

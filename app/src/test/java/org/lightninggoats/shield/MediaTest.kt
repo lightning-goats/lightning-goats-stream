@@ -71,6 +71,24 @@ class MediaTest {
         assertEquals(first, timeline.start())
     }
 
+    @Test fun onlyAdbFixtureGetsAdditionalJitterBudget() {
+        val loopback = LabConfig(JSONObject())
+        val direct = LabConfig(JSONObject().put("source", "192.168.1.4").put("sink", "192.168.1.4"))
+        val camera = LabConfig(JSONObject().put("fixture", false).put("source", "192.168.1.5"))
+        assertEquals(360_000L, loopback.playoutLeadUs)
+        assertEquals(240_000L, direct.playoutLeadUs)
+        assertEquals(direct.playoutLeadUs, camera.playoutLeadUs)
+        for (test in listOf(loopback, direct, camera)) {
+            val t = Timeline(test.playoutLeadUs)
+            assertEquals(0L, t.inputEpochUs())
+            val before = System.nanoTime()
+            val epoch = t.start()
+            val after = System.nanoTime()
+            assertTrue(epoch - test.playoutLeadUs * 1000 in before..after)
+            assertTrue(t.inputEpochUs() >= 0L)
+        }
+    }
+
     @Test fun h264FragmentationSequenceWrapAndRecovery() {
         val units = mutableListOf<AccessUnit>()
         val reader = RtpReader(parseSdp(sdp).first(), Timeline(), Stats()) { units += it }
@@ -85,6 +103,21 @@ class MediaTest {
         reader.feed(packet(3, 9000, 24, 0, 2, 0x67, 4, 0, 2, 0x65, 16))
         assertArrayEquals(START_CODE + byteArrayOf(0x67, 4) + START_CODE + byteArrayOf(0x65, 16),
                           units.last().bytes)
+    }
+
+    @Test fun repeatedSdpHeadersAtDistinctTimestampsDoNotDropPictures() {
+        val units = mutableListOf<AccessUnit>()
+        val reader = RtpReader(parseSdp(sdp).first(), Timeline(), Stats()) { units += it }
+        reader.feed(packet(0, 0, 0x65, 1))
+        reader.feed(packet(1, 2900, 0x67, 0x42, 0, 31, marker = false))
+        reader.feed(packet(2, 2950, 0x68, 0xce, 6, 0xe2, marker = false))
+        reader.feed(packet(3, 3000, 0x41, 2))
+        assertEquals(2, units.size)
+        reader.feed(packet(4, 6000, 0x41, 3, marker = false))
+        reader.feed(packet(5, 9000, 0x41, 4))
+        assertEquals(2, units.size)
+        reader.feed(packet(6, 12000, 0x65, 5))
+        assertEquals(3, units.size)
     }
 
     @Test fun hevcFragmentedIdrAndDonRejection() {
@@ -107,6 +140,22 @@ class MediaTest {
         assertArrayEquals(byteArrayOf(12, 13, 14), units.last().bytes)
         assertThrows(IllegalArgumentException::class.java) {
             reader.feed(packet(5, 2048, 0, 16, 0, 50, 4, type = 97))
+        }
+    }
+
+    @Test fun nestedAdtsValidatesAscLengthAndOptionalCrc() {
+        val units = mutableListOf<AccessUnit>()
+        val reader = RtpReader(parseSdp(sdp).last(), Timeline(), Stats()) { units += it }
+        reader.feed(packet(0, 0, 0, 16, 0, 80, 255, 241, 96, 64, 1, 95, 252, 10, 11, 12, type = 97))
+        reader.feed(packet(1, 1024, 0, 16, 0, 96, 255, 240, 96, 64, 1, 159, 252, 0, 0,
+            10, 11, 12, type = 97))
+        assertEquals(2, units.size)
+        for (unit in units) assertArrayEquals(byteArrayOf(10, 11, 12), unit.bytes)
+        assertThrows(IllegalArgumentException::class.java) {
+            reader.feed(packet(2, 2048, 0, 16, 0, 80, 255, 241, 80, 64, 1, 95, 252, 10, 11, 12, type = 97))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            reader.feed(packet(3, 3072, 0, 16, 0, 80, 255, 241, 96, 64, 1, 159, 252, 10, 11, 12, type = 97))
         }
     }
 

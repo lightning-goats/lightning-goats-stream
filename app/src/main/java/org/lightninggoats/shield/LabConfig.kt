@@ -36,6 +36,9 @@ internal class LabConfig(json: JSONObject) {
     val localMux = json.optBoolean("localMux") && fixture
     val maxSeconds = json.optInt("limit", 600)
     val publish get() = encode && !localMux
+    // ADB reverse coalesces RTSP data into bursts. Keep the lower lead time
+    // for direct LAN fixtures and cameras and report the difference.
+    val playoutLeadUs = if (fixture && camera.isLoopbackAddress) 360_000L else 240_000L
 
     init {
         require(port in 1..65535 && path.matches(Regex("""/[a-zA-Z0-9_/-]{1,96}""")) && !path.contains("//"))
@@ -51,15 +54,16 @@ internal class LabConfig(json: JSONObject) {
     }
 }
 
-internal class Timeline {
+internal class Timeline(val leadUs: Long = 240_000L) {
     private val epoch = AtomicLong()
     val originNs: Long get() = epoch.get()
     fun start(): Long {
-        epoch.compareAndSet(0, System.nanoTime() + 240_000_000L)
+        epoch.compareAndSet(0, System.nanoTime() + leadUs * 1000)
         return epoch.get()
     }
 
     fun nowUs(): Long = if (epoch.get() == 0L) 0 else (System.nanoTime() - epoch.get()) / 1000
+    fun inputEpochUs(): Long = if (epoch.get() == 0L) 0 else (nowUs() + leadUs).coerceAtLeast(0)
     fun stamp(slot: Long) = slot * 1_000_000_000L / FPS
     fun slot(ns: Long) = ns * FPS / 1_000_000_000L
 }
@@ -77,7 +81,7 @@ internal class Stats {
     }
 
     @Synchronized fun event(message: String) {
-        if (log.size >= 600) {
+        if (log.size >= 1500) {
             log.removeFirst()
             increment("telemetryLost")
         }

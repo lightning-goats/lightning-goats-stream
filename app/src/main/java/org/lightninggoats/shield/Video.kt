@@ -60,6 +60,9 @@ internal class VideoDecoder(
             format.setByteBuffer("csd-0", ByteBuffer.wrap(track.config.reduce { a, b -> a + b }))
         } else track.config.forEachIndexed { i, bytes -> format.setByteBuffer("csd-$i", ByteBuffer.wrap(bytes)) }
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
+        if (!config.fixture && android.os.Build.VERSION.SDK_INT >= 30) {
+            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        }
         codec = hardwareCodec(format, output, false, stats)
         try {
             codec.start()
@@ -107,10 +110,12 @@ internal class VideoDecoder(
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 stats.put("decoded", Capabilities.format(codec.outputFormat))
             } else if (index >= 0) {
+                val available = System.nanoTime()
                 val target = timeline.originNs + (info.presentationTimeUs + timing.adjustmentUs) * 1000 - 17_000_000L
                 waitFor(target, active)
                 if (System.nanoTime() > target + 20_000_000L) stats.increment("lateDecode")
                 codec.releaseOutputBuffer(index, active.get())
+                stats.event("d,${info.presentationTimeUs},$available,${System.nanoTime()}")
                 stats.increment("decodedFrames")
             }
         }

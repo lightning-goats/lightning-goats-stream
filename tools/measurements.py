@@ -28,7 +28,7 @@ def summary(values):
 
 
 def read_events(directory):
-    groups = {"i": [], "e": [], "p": [], "r": [], "l": [], "t": []}
+    groups = {key: [] for key in ("i", "e", "p", "r", "l", "t", "d", "a")}
     event_file = directory / "events.csv"
     if event_file.exists():
         with event_file.open() as fp:
@@ -215,6 +215,16 @@ def device_window(events, start_slot, slots):
         result["input_pts_interval_ms"] = summary(np.diff(incoming[:, 0]) / 1000)
         key_times = incoming[incoming[:, 1] == 1, 0]
         result["input_key_interval_s"] = summary(np.diff(key_times) / 1e6)
+        times_by_pts = {pts: t for pts, _, t in incoming}
+        result["input_to_decoder_ms"] = summary([(t - times_by_pts[pts])/1e6 for pts, t, _ in events["d"]
+                                                  if pts in times_by_pts])
+        result["input_to_render_ms"] = summary([(t - times_by_pts[stamp//1000])/1e6 for _, stamp, t, _ in render
+                                                if stamp//1000 in times_by_pts])
+    audio = events["a"]
+    audio = audio[(audio[:, 2] >= render[0, 2]) & (audio[:, 2] <= render[-1, 2])]
+    if len(audio) > 1:
+        result["source_audio_au_rate"] = rate(audio[:, 0] / 1e6)
+        result["source_audio_interval_ms"] = summary(np.diff(audio[:, 0]) / 1000)
     encoded = {round(pts * 30 / 1e6): stamp for pts, stamp, _ in events["e"]}
     result["encode_ms"] = summary([(encoded[slot] - start) / 1e6
                                    for slot, _, start, _ in render if slot in encoded])
@@ -351,14 +361,14 @@ def analyze_trial(directory):
         "audioOutput", "renderer", "gles", "previewWidth", "previewHeight", "codecDiagnostic",
         "rtspAudio", "rtspChannels", "rtspAudioRate", "parameterSets",
         "displayPresentSupported", "latchTimeSupported", "sdp", "requestedDecoder", "requestedEncoder",
-        "sourceAdjustmentUs", "supervisedUpload"
+        "sourceAdjustmentUs", "supervisedUpload", "playoutLeadUs"
     )}
     counters = ("configuredEncoder", "configuredDecoder", "latched", "rendered", "swaps", "sentVideo", "sentAudio",
                 "missed", "repeats", "sourceGaps", "decimated", "lateDecode", "staleSlots", "previewDropped",
                 "previewSwapErrors", "previewSurfaceErrors", "telemetryLost", "publishRetries", "rtspRetries",
                 "audioDiscontinuities", "audioOverflow", "publishOverflows", "decoderOverflow", "rtpGaps",
-                "incompleteFrames", "connections", "attachments", "monitorDrops", "audioPrerollEvictions",
-                "timestampUnavailable", "frameIdUnavailable", "slowSwaps", "activityStops")
+                "incompleteFrames", "repeatedConfig", "connections", "attachments", "monitorDrops", "audioPrerollEvictions",
+                "timestampUnavailable", "frameIdUnavailable", "slowSwaps", "activityStops", "adtsUnits")
     result["counters"] = {k: final.get(k, 0) for k in counters}
     result["unexpected"] = {k: final[k] for k in (
         "previewShutdownStalled", "inputShutdownStalled", "previewError", "error", "location") if k in final}

@@ -22,7 +22,7 @@ internal class Program(
     val muted = AtomicBoolean(true)
     private val running = AtomicBoolean(true)
     private val surface = AtomicReference<Surface?>()
-    private val timeline = Timeline()
+    private val timeline = Timeline(config.playoutLeadUs)
     private val callbacks = AtomicInteger()
     private val started = System.nanoTime()
     private var encoder: VideoEncoder? = null
@@ -118,6 +118,7 @@ internal class Program(
             stage = "egl"
             egl = EglOwner()
             stats.put("gles", glGetString(GL_VERSION))
+            stats.put("playoutLeadUs", timeline.leadUs)
             stats.put("renderer", glGetString(GL_RENDERER))
             stats.put("extensions", eglQueryString(egl.display, EGL_EXTENSIONS))
             stage = "scene"

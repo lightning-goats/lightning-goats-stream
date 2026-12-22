@@ -47,7 +47,8 @@ internal object Capabilities {
         val fields = JSONObject()
         for (key in listOf("width", "height", "stride", "crop-left", "crop-right", "crop-top", "crop-bottom",
             "color-format", "frame-rate", "bitrate", "bitrate-mode", "i-frame-interval", "profile", "level",
-            "channel-count", "sample-rate", "aac-profile", "color-standard", "color-range", "color-transfer", "max-bframes")) {
+            "channel-count", "sample-rate", "aac-profile", "color-standard", "color-range", "color-transfer",
+            "max-bframes", "low-latency", "latency")) {
             if (format.containsKey(key)) runCatching { fields.put(key, format.getInteger(key)) }
         }
         return fields.put("mime", format.getString("mime"))
@@ -62,6 +63,9 @@ internal object Capabilities {
                 item.put("profiles", JSONArray(caps.profileLevels.map { "${it.profile}/${it.level}" }))
                 item.put("maxInstances", caps.maxSupportedInstances)
                 item.put("surface", SURFACE in caps.colorFormats)
+                if (!info.isEncoder && mime != AAC && Build.VERSION.SDK_INT >= 30) {
+                    item.put("lowLatency", caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency))
+                }
                 caps.videoCapabilities?.let { video ->
                     item.put("width", video.supportedWidths.toString())
                     item.put("height", video.supportedHeights.toString())

@@ -125,15 +125,26 @@ internal class RtpReader(
         }
         previousSeq = seq
         clock.start()
-        val pts = time.time(stamp, (clock.nowUs() + 240_000).coerceAtLeast(0))
+        val pts = time.time(stamp, clock.inputEpochUs())
         if (!track.video) {
             if (track.aac) aac(data, pos, end, pts)
             else deliver(AccessUnit(pts, data.copyOfRange(pos, end)))
             return
         }
         if (stamp != previousStamp && frame.size() > 0) {
-            stats.increment("incompleteFrames")
-            discard()
+            // INSTAR repeats the SDP SPS and PPS as unmarked packets with
+            // separate timestamps just before an IDR. A byte-for-byte copy of
+            // decoder configuration is not a partially received picture.
+            if (!fragmented && frame.size() <= 4096 && track.config.any {
+                    it.size == frame.size() && it.contentEquals(frame.toByteArray())
+                }) {
+                stats.increment("repeatedConfig")
+                frame.reset()
+                key = false
+            } else {
+                stats.increment("incompleteFrames")
+                discard()
+            }
         }
         previousStamp = stamp
         val type = kind(data, pos)
@@ -207,14 +218,36 @@ internal class RtpReader(
     }
 
     private fun aac(data: ByteArray, start: Int, end: Int, pts: Long) {
+        require(start + 2 <= end)
         val headerBits = data.u16(start)
         require(headerBits % 16 == 0 && headerBits in 16..1024)
         var pos = start + 2 + headerBits / 8
+        require(pos <= end)
         repeat(headerBits / 16) { i ->
             val size = data.u16(start + 2 + 2 * i) shr 3
-            require(pos + size <= end)
-            deliver(AccessUnit(pts + i * 1024_000_000L / track.rate, data.copyOfRange(pos, pos + size)))
+            require(size > 0 && pos + size <= end)
+            // This camera includes an ADTS frame *inside* each MPEG4-GENERIC
+            // AU. MediaCodec is configured by the SDP AudioSpecificConfig and
+            // needs the raw AAC block. The fixture also exercises unframed AUs.
+            var raw = pos
+            if (size >= 7 && data.u8(pos) == 255 && data.u8(pos + 1) and 0xf6 == 0xf0) {
+                val header = if (data.u8(pos + 1) and 1 == 1) 7 else 9
+                val length = ((data.u8(pos + 3) and 3) shl 11) or (data.u16(pos + 4) shr 5)
+                val objectType = (data.u8(pos + 2) shr 6) + 1
+                val rateIndex = data.u8(pos + 2) shr 2 and 15
+                val channels = data.u16(pos + 2) shr 6 and 7
+                val asc = track.config.first().u16(0)
+                require(length == size && size > header && data.u8(pos + 6) and 3 == 0)
+                require(objectType == asc shr 11 && rateIndex == asc shr 7 and 15 &&
+                    channels == asc shr 3 and 15)
+                raw += header
+                stats.increment("adtsUnits")
+            }
+            val stamp = (pts + i * 1024_000_000L / track.rate).coerceAtLeast(0)
+            stats.event("a,$stamp,${pos + size - raw},${System.nanoTime()}")
+            deliver(AccessUnit(stamp, data.copyOfRange(raw, pos + size)))
             pos += size
         }
+        require(pos == end)
     }
 }
