@@ -1,0 +1,4 @@
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="21.4%" android:insetRight="21.4%" android:insetTop="20.5%" android:insetBottom="20.5%">
+    <bitmap android:src="@drawable/lightning_goats" android:filter="true" android:gravity="fill" />
+</inset>

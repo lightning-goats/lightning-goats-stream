@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** PCM is tapped before the optional local AudioTrack. Never request microphone access. */
 internal class Audio(
-    private val track: InputTrack, private val publisher: Publisher?,
+    private val track: InputTrack, private val publisher: Delivery?,
     private val timing: InputTiming, private val stats: Stats,
     muted: AtomicBoolean, timeline: Timeline, private val fail: (String, Throwable) -> Unit
 ) : Closeable {
@@ -48,17 +48,6 @@ internal class Audio(
                 decoder!!.start()
                 stats.put("audioDecoder", decoder!!.name)
             }
-            if (publisher != null) {
-                val format = MediaFormat.createAudioFormat(AAC, RATE, 2).apply {
-                    setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                    setInteger(MediaFormat.KEY_BIT_RATE, 128000)
-                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4096)
-                }
-                encoder = MediaCodec.createEncoderByType(AAC)
-                encoder!!.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                encoder!!.start()
-                stats.put("audioEncoder", encoder!!.name)
-            }
             while (active.get()) {
                 val unit = queue.poll(5, TimeUnit.MILLISECONDS)
                 if (unit != null) {
@@ -80,6 +69,18 @@ internal class Audio(
                 codec.release()
             }
         }
+    }
+
+    private fun startEncoder() {
+        val format = MediaFormat.createAudioFormat(AAC, RATE, 2).apply {
+            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            setInteger(MediaFormat.KEY_BIT_RATE, 128000)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4096)
+        }
+        encoder = MediaCodec.createEncoderByType(AAC)
+        encoder!!.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        encoder!!.start()
+        stats.put("audioEncoder", encoder!!.name)
     }
 
     private fun submit(codec: MediaCodec, data: ByteArray, ptsUs: Long, drain: () -> Unit) {
@@ -192,7 +193,10 @@ internal class Audio(
                 outputTime.advance()
                 if (!pcm.hasRemaining()) {
                     val stamp = outputTime.packetStartUs()
-                    encoder?.let { submit(it, pcm.array(), stamp, ::drainEncoder) }
+                    if (publisher?.sending == true) {
+                        if (encoder == null) startEncoder()
+                        submit(encoder!!, pcm.array(), stamp, ::drainEncoder)
+                    }
                     monitor.offer(pcm.array(), stamp)
                     stats.increment("pcmSamples", 1024)
                     pcm.clear()

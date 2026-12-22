@@ -4,6 +4,9 @@ import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.os.Handler
 import android.os.Looper
+import android.system.Os
+import android.system.OsConstants
+import java.io.IOException
 import org.json.JSONObject
 import java.io.Closeable
 import java.util.concurrent.FutureTask
@@ -19,15 +22,30 @@ internal class Control(
     @Volatile private var listener: LocalServerSocket? = null
     @Volatile private var client: LocalSocket? = null
 
+    private fun bind(): LocalServerSocket? {
+        // A TV launcher start can replace an existing activity before Android
+        // finishes destroying its old window. Allow that listener to release.
+        repeat(80) {
+            if (!active.get()) return null
+            try {
+                return LocalServerSocket("org.lightninggoats.shield.poc.g1")
+            } catch (_: IOException) {
+                Thread.sleep(50)
+            }
+        }
+        return null
+    }
+
     fun start() {
         Thread({
             try {
-                val server = LocalServerSocket("org.lightninggoats.shield.poc.g1")
+                val server = bind() ?: return@Thread
                 listener = server
                 while (active.get()) {
                     val connection = server.accept()
                     client = connection
                     connection.use { socket ->
+                        if (!active.get()) return@use
                         // adbd on a stock Shield runs as the Android shell user.
                         if (socket.peerCredentials.uid != 2000) return@use
                         try {
@@ -73,7 +91,11 @@ internal class Control(
 
     override fun close() {
         active.set(false)
+        // close alone may leave another thread blocked in accept/read.
+        runCatching { client?.shutdownInput() }
+        runCatching { client?.shutdownOutput() }
         runCatching { client?.close() }
+        runCatching { listener?.fileDescriptor?.let { Os.shutdown(it, OsConstants.SHUT_RDWR) } }
         runCatching { listener?.close() }
     }
 }

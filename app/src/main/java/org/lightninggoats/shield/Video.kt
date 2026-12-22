@@ -141,7 +141,7 @@ internal class VideoDecoder(
 }
 
 internal class VideoEncoder(
-    private val stats: Stats, private val publisher: Publisher?, private val local: File?,
+    private val stats: Stats, private val publisher: Delivery?, private val local: File?,
     private val fail: (String, Throwable) -> Unit
 ) : Closeable {
     private val codec: MediaCodec

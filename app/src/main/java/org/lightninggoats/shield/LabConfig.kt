@@ -35,7 +35,7 @@ internal class LabConfig private constructor(json: JSONObject, val relay: RelayP
         /** Only constructed by the on-screen confirmation with a fresh plan.
          * Re-serialize the saved profile so diagnostic fields cannot cross over. */
         fun confirmed(camera: LabConfig, session: RelayPlan): LabConfig {
-            require(!session.lab && session.current && !camera.encode && camera.preview)
+            require(!session.lab && session.current && (!camera.encode || camera.broadcast) && camera.preview)
             val plain = StationProfile.serialize(camera)
             val data = try { StationProfile.settings(plain) } finally { plain.fill(0) }
             return LabConfig(data.put("encode", true).put("limit", session.remaining), session)
@@ -61,6 +61,12 @@ internal class LabConfig private constructor(json: JSONObject, val relay: RelayP
     val maxSeconds = json.optInt("limit", 600)
     val publish get() = encode && !localMux
     val broadcast get() = relay?.lab == false
+    private val testSettings = json.takeIf { relay?.lab == true }
+
+    fun rechecked(plan: RelayPlan): LabConfig {
+        require(plan.lab && plan.grant === relay?.grant && plan.current)
+        return diagnostic(requireNotNull(testSettings), plan)
+    }
     // ADB reverse coalesces RTSP data into bursts. Keep the lower lead time
     // for direct LAN fixtures and cameras and report the difference.
     val playoutLeadUs = if (fixture && camera.isLoopbackAddress) 360_000L else 240_000L
@@ -81,6 +87,7 @@ internal class LabConfig private constructor(json: JSONObject, val relay: RelayP
             require(relay.current && publish && width == WIDTH && height == HEIGHT)
             require(!json.has("route") && !json.has("sink") && !json.has("sinkPort") && !json.has("localMux"))
             require(if (broadcast) !fixture && overlay != null && !checkCodes && preview else maxSeconds <= 600)
+            relay.consume()
         } else if (publish) {
             require(sinkPort == RECEIVER_PORT)
             require(route.matches(Regex("poc-[0-9a-f]{24}")))
@@ -184,6 +191,8 @@ internal class Stats {
         if (!stopped && data.optString("scene") == "html" && !data.has("error")) {
             val overlay = if (data.optBoolean("overlaySynchronized")) "HTML connected" else "Waiting for HTML"
             val mode = when {
+                data.optBoolean("streamProblem") -> "Paused   •   Check relay"
+                data.optBoolean("streamPaused") -> "Streaming paused"
                 data.optBoolean("broadcast") -> if (recentReceipt()) "Relay receiving    •    Camera audio"
                     else "Broadcast    •    " + data.optString("publish", "Starting")
                 data.optBoolean("encoderEnabled") -> "Private verification"

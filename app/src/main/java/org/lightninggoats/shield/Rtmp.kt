@@ -363,6 +363,7 @@ internal class Publisher(
                 val bufferedAudio = ArrayDeque<Packet>()
                 while (active.get() && !requestReset.get()) {
                     val packet = packets.poll() ?: continue
+                    if (!active.get() || requestReset.get()) break
                     if (packet.expired(System.nanoTime())) {
                         overflow()
                         break
@@ -436,6 +437,7 @@ internal class Publisher(
 
     fun cancel() {
         active.set(false)
+        packets.clear()
         connection?.close()
         worker.interrupt()
     }

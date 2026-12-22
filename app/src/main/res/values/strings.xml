@@ -1,4 +1,14 @@
 <resources>
+    <string name="app_name">Lightning Goats Shield</string>
+    <string name="remote_hint">Press OK during preview to show controls</string>
+    <string name="off_air">OFF AIR</string>
+    <string name="test_output">PRIVATE TEST</string>
+    <string name="preview_only">PRIVATE PREVIEW</string>
+    <string name="stream_paused">STREAMING PAUSED</string>
+    <string name="broadcast">BROADCAST</string>
+    <string name="stream_hold">ON HOLD</string>
+    <string name="stopping">STOPPING</string>
+    <color name="launcher_ink">#0F1520</color>
     <string name="operator_settings">1080p30   •   AVC 3 Mbps   •   Camera audio AAC stereo   •   Local mute affects this TV only\n%1$s</string>
     <string name="hold_failed">Hold could not be saved   •   Check Shield storage</string>
     <string name="broadcast_unavailable">Could not start   •   Check camera and relay   •   Off air</string>

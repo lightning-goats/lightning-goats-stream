@@ -161,6 +161,12 @@ internal class RelayPlan(val grant: RelayGrant, private val session: ByteArray, 
     val plaintext = flags and 8 != 0
     val remaining: Int get() = TimeUnit.NANOSECONDS.toSeconds(untilNs - System.nanoTime()).toInt()
     val current get() = remaining > 5 && System.nanoTime() - inspectedNs <= 60_000_000_000L
+    private var used = false
+
+    @Synchronized fun consume() {
+        require(current && !used)
+        used = true
+    }
 
     init {
         require(session.size == 17 && seconds in 6..43200)

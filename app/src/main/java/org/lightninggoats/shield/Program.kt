@@ -17,7 +17,7 @@ import java.util.concurrent.locks.LockSupport
 
 internal class Program(
     private val config: LabConfig, private val directory: File,
-    private val browserHost: BrowserHost, private val completed: (Program) -> Unit
+    private val browserHost: BrowserHost, interactive: Boolean, private val completed: (Program) -> Unit
 ) {
     val stats = Stats()
     val muted = AtomicBoolean(true)
@@ -26,8 +26,19 @@ internal class Program(
     private val timeline = Timeline(config.playoutLeadUs)
     private val callbacks = AtomicInteger()
     private val started = System.nanoTime()
-    private var encoder: VideoEncoder? = null
-    @Volatile private var publisher: Publisher? = null
+    @Volatile private var encoder: VideoEncoder? = null
+    private val publisher = if (config.publish || interactive) Delivery(config, stats, timeline) { encoder?.sync() } else null
+    val streaming get() = publisher?.relay == true
+    val broadcast get() = publisher?.broadcast == true
+    val paused get() = publisher?.paused == true
+    val testGrant get() = config.relay?.grant?.takeIf { it.identity.laboratory }
+    val hasSound get() = publisher?.audioReady == true
+    fun pause(): Boolean = publisher?.pause() == true
+    fun resume(plan: RelayPlan) {
+        check(running.get() && !streaming && receiving)
+        check(plan.lab == (testGrant != null))
+        requireNotNull(publisher).resume(plan)
+    }
     @Volatile private var preview: Preview? = null
     @Volatile private var source: Rtsp? = null
     @Volatile private var stage = "startup"
@@ -67,20 +78,17 @@ internal class Program(
                 stage = "decoder"
                 decoder = VideoDecoder(tracks.first(), config, output, timeline, timing, stats, ::fail)
                 val sound = tracks.getOrNull(1)
-                if (config.relay != null && sound == null) {
+                if ((config.relay != null || streaming) && sound == null) {
                     fail("cameraAudioMissing", IllegalStateException())
                     return@Rtsp
                 }
                 if (sound != null) {
                     audio = Audio(sound, publisher, timing, stats, muted, timeline, ::fail).also { it.start() }
                 }
-                if (initial) {
-                    publisher?.start(sound != null)
-                    initial = false
-                } else {
-                    publisher?.reset()
-                    encoder?.sync()
-                }
+                publisher?.camera(sound != null, initial)
+                stats.increment("rtspSessions")
+                if (!initial) encoder?.sync()
+                initial = false
                 opened = true
                 stage = "input"
             }, { track, packet ->
@@ -152,8 +160,7 @@ internal class Program(
             }
             val output = Surface(sourceTexture)
             inputSurface = output
-            if (config.publish) publisher = Publisher(config, stats, ::fail) { encoder?.sync() }
-            if (config.encode) {
+            fun enableEncoder() {
                 stage = "encoder"
                 val file = if (config.localMux) File(directory, "smoke.mp4") else null
                 val codec = VideoEncoder(stats, publisher, file, ::fail)
@@ -163,7 +170,9 @@ internal class Program(
                 // The FBO is independent of EGL's default framebuffer. Keep the encoder
                 // surface current for the entire run, including TV detach/reattach.
                 egl.current(encoded)
+                stats.increment("encoderStarts")
             }
+            if (config.encode) enableEncoder()
             stage = "rtsp"
             network = Thread({
                 try { receive(output) } catch (e: Exception) { fail("receiver", e) }
@@ -173,8 +182,16 @@ internal class Program(
             var lastSlot = -1L
             var lastImage = 0L
             var previousStamp = Long.MIN_VALUE
-            val deadline = started + config.maxSeconds * 1_000_000_000L
+            // A broadcast window limits the publisher. It never cuts short
+            // the operator's private view when the stream is paused.
+            val window = if (config.broadcast) 43200 else config.maxSeconds
+            val deadline = started + window * 1_000_000_000L
             while (running.get() && System.nanoTime() < deadline) {
+                publisher?.checkExpiry()
+                if (publisher?.sending == true && encoder == null) {
+                    enableEncoder()
+                    stage = "input"
+                }
                 if (callbacks.get() == 0 && lastImage == 0L) {
                     if (System.nanoTime() - started > 22_000_000_000L) error("No first image")
                     LockSupport.parkNanos(1_000_000)
@@ -219,7 +236,7 @@ internal class Program(
                 frame.begin()
                 scene.draw(image, matrix, slot, aspect)
                 glBindFramebuffer(GL_FRAMEBUFFER, 0)
-                if (encoded != EGL_NO_SURFACE) {
+                if (encoded != EGL_NO_SURFACE && (config.localMux || publisher?.sending == true)) {
                     glViewport(0, 0, WIDTH, HEIGHT)
                     blit.draw(frame.texture)
                     check(EGLExt.eglPresentationTimeANDROID(egl.display, encoded, timeline.stamp(slot)))

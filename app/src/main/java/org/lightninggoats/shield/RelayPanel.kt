@@ -13,6 +13,7 @@ import kotlin.concurrent.thread
 internal class RelayPanel(
     private val tv: Activity,
     private val idle: () -> Boolean,
+    private val canReview: (Boolean) -> Boolean,
     private val refresh: (String?) -> Unit,
     private val confirmed: (RelayPlan) -> Unit
 ) {
@@ -23,6 +24,7 @@ internal class RelayPanel(
     private var generation = 0L
     private var testPlan: RelayPlan? = null
     private var result = "idle"
+    private var reviewDialog = false
     var busy = false
         private set
     var held = runCatching { prefs.getBoolean("hold", false) }.getOrDefault(true)
@@ -32,6 +34,7 @@ internal class RelayPanel(
     fun status(state: JSONObject) {
         state.put("relaySaved", paired).put("pairing", busy).put("pairResult", result)
             .put("held", held).put("testSession", testPlan != null)
+            .put("reviewVisible", reviewDialog && dialog?.isShowing == true)
     }
 
     fun setHold(value: Boolean): Boolean {
@@ -47,6 +50,7 @@ internal class RelayPanel(
     private fun finish(state: String, label: String? = null) {
         generation++
         busy = false
+        reviewDialog = false
         result = state
         dialog?.dismiss()
         dialog = null
@@ -67,7 +71,7 @@ internal class RelayPanel(
             .setNegativeButton("Cancel") { _, _ -> cancel() }
             .setOnCancelListener { cancel() }
             .setPositiveButton(action) { _, _ ->
-                if (ticket == generation && idle()) accept() else cancel()
+                if (ticket == generation && (reviewDialog || idle())) accept() else cancel()
             }.create()
         dialog = box
         box.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -171,32 +175,39 @@ internal class RelayPanel(
     }
 
     /** This action has no equivalent in the ADB control protocol. */
-    fun review() {
-        if (!idle() || busy || !paired || held || testPlan != null || testGrant != null) return
+    fun review(test: RelayGrant? = null) {
+        val lab = test != null
+        if (lab) check(requireNotNull(test).identity.laboratory)
+        if (!canReview(lab) || busy || !lab && (!paired || held) || testPlan != null || testGrant != null) return
         busy = true
         result = "reviewing"
         val ticket = ++generation
         refresh("Checking destinations   •   Off air")
         thread(name = "Studio-Preflight") {
             val plan = runCatching {
-                val plain = vault.read()
-                val grant = try { RelayGrant.restore(plain) } finally { plain.fill(0) }
+                val grant = test ?: run {
+                    val plain = vault.read()
+                    try { RelayGrant.restore(plain) } finally { plain.fill(0) }
+                }
                 grant.inspect()
             }.getOrNull()
             handler.post {
                 if (ticket != generation) return@post
-                if (plan == null || !plan.current || plan.lab || held || !idle()) {
+                if (plan == null || !plan.current || plan.lab != lab || !lab && held || !canReview(lab)) {
                     finish("failed", "Relay unavailable   •   Check LG1, HOME and pairing   •   Off air")
                     return@post
                 }
                 val notes = if (plan.notes) "HOME may publish public Nostr notes." else "Nostr notes are disarmed."
                 val warning = if (plan.plaintext) "\nWarning — zap.stream uses unencrypted RTMP." else ""
-                question("Send to " + plan.destinations + "?",
-                    "This can start a public broadcast. Camera audio is on even when the TV is muted.\n\n" +
+                result = "review"
+                reviewDialog = true
+                question(if (lab) "Resume private stream?" else "Send to " + plan.destinations + "?",
+                    if (lab) "Two private test receivers on the laptop. No provider connection or posts."
+                    else "This can start a public broadcast. Camera audio is on even when the TV is muted.\n\n" +
                         "1080p30   •   HTML overlay   •   Up to " + ((plan.remaining + 59) / 60) +
                         " min\n" + notes + warning + "\n\nKeep Studio open. OK opens controls to stop.",
-                    "Start broadcast", 55) {
-                    if (plan.current && !held && idle()) {
+                    if (lab) "Resume test" else "Start broadcast", 55) {
+                    if (plan.current && (lab || !held) && canReview(lab)) {
                         finish("confirmed")
                         confirmed(plan)
                     } else finish("expired", "Confirmation expired   •   Off air")
