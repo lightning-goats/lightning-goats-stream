@@ -27,6 +27,6 @@ if __name__ == "__main__":
             '    <path android:fillColor="#0F1520" android:pathData="M0,0H320V180H0Z"/>',
             *label("LIGHTNING", 137, 62, 163, .3, "ExtraBold", "#FFF8EC"),
             *label("GOATS", 135, 105, 166, -.5, "Black", "#FFF8EC"),
-            *label("SHIELD", 138, 135, 163, 13, "ExtraBold", "#FF8621"),
+            *label("STREAM", 138, 135, 163, 9, "ExtraBold", "#FF8621"),
             '</vector>']
     (RES / "wordmark.xml").write_text("\n".join(text) + "\n")

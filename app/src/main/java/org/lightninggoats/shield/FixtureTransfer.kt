@@ -55,7 +55,7 @@ class FixtureTransfer : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Lightning Goats G1")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText("Sending the synthetic test to the private receiver")
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Lightning Goats Shield</string>
+    <string name="app_name">Lightning Goats Stream</string>
     <string name="remote_hint">Press OK during preview to show controls</string>
     <string name="off_air">OFF AIR</string>
     <string name="test_output">PRIVATE TEST</string>

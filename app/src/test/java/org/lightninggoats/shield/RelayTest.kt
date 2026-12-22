@@ -95,6 +95,20 @@ class RelayTest {
             }
     }
 
+    @Test fun startingFromPreviewNeedsAFreshGrantForTheSameTestReceiver() {
+        val initial = plan(profile(), true)
+        val settings = JSONObject().put("relayTest", true).put("encode", false).put("limit", 150)
+        val preview = LabConfig.diagnostic(settings, initial)
+        assertFalse(preview.publish || preview.broadcast || preview.encode)
+        assertThrows(IllegalArgumentException::class.java) { preview.rechecked(initial) }
+        assertThrows(IllegalArgumentException::class.java) { preview.rechecked(plan(profile(), true)) }
+        val fresh = RelayPlan(initial.grant, ByteArray(17).apply { this[0] = 3 }, 90)
+        val active = preview.rechecked(fresh)
+        assertTrue(active.publish && active.preview && active.sink.isLoopbackAddress)
+        assertFalse(active.broadcast || preview.encode || settings.getBoolean("encode"))
+        assertThrows(IllegalArgumentException::class.java) { preview.rechecked(fresh) }
+    }
+
     @Test fun routeFlagsRequireAtLeastOneDestinationAndNotesRequireBoth() {
         for (flags in 0..255) {
             if (flags in setOf(1, 2, 3, 7, 10, 11, 15)) {

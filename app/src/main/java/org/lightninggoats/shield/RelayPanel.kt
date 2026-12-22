@@ -175,7 +175,7 @@ internal class RelayPanel(
     }
 
     /** This action has no equivalent in the ADB control protocol. */
-    fun review(test: RelayGrant? = null) {
+    fun review(test: RelayGrant?, resuming: Boolean) {
         val lab = test != null
         if (lab) check(requireNotNull(test).identity.laboratory)
         if (!canReview(lab) || busy || !lab && (!paired || held) || testPlan != null || testGrant != null) return
@@ -201,12 +201,13 @@ internal class RelayPanel(
                 val warning = if (plan.plaintext) "\nWarning — zap.stream uses unencrypted RTMP." else ""
                 result = "review"
                 reviewDialog = true
-                question(if (lab) "Resume private stream?" else "Send to " + plan.destinations + "?",
+                val action = if (resuming) "Resume" else "Start"
+                question(if (lab) "$action private stream?" else "Send to " + plan.destinations + "?",
                     if (lab) "Two private test receivers on the laptop. No provider connection or posts."
                     else "This can start a public broadcast. Camera audio is on even when the TV is muted.\n\n" +
                         "1080p30   •   HTML overlay   •   Up to " + ((plan.remaining + 59) / 60) +
-                        " min\n" + notes + warning + "\n\nKeep Studio open. OK opens controls to stop.",
-                    if (lab) "Resume test" else "Start broadcast", 55) {
+                        " min\n" + notes + warning + "\n\nKeep Lightning Goats open. Press OK for controls.",
+                    if (lab) "$action test" else "$action broadcast", 55) {
                     if (plan.current && (lab || !held) && canReview(lab)) {
                         finish("confirmed")
                         confirmed(plan)

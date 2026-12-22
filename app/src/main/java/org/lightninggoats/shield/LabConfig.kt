@@ -65,7 +65,7 @@ internal class LabConfig private constructor(json: JSONObject, val relay: RelayP
 
     fun rechecked(plan: RelayPlan): LabConfig {
         require(plan.lab && plan.grant === relay?.grant && plan.current)
-        return diagnostic(requireNotNull(testSettings), plan)
+        return diagnostic(JSONObject(requireNotNull(testSettings).toString()).put("encode", true), plan)
     }
     // ADB reverse coalesces RTSP data into bursts. Keep the lower lead time
     // for direct LAN fixtures and cameras and report the difference.
@@ -80,11 +80,14 @@ internal class LabConfig private constructor(json: JSONObject, val relay: RelayP
         val maximum = if (!fixture && (!encode || broadcast) && overlay != null) 43200 else 4200
         require(maxSeconds in 1..maximum && width in 160..3840 && height in 120..2160)
         require(!localMux || (encode && maxSeconds <= 150))
-        require(!checkCodes || (overlay != null && publish && sink.isLoopbackAddress))
+        require(!checkCodes || (overlay != null && (publish || relay?.lab == true) && sink.isLoopbackAddress))
         require(user.length <= 256 && password.length <= 256)
         require((user + password).none { it.isISOControl() })
         if (relay != null) {
-            require(relay.current && publish && width == WIDTH && height == HEIGHT)
+            // An armed *test* grant can start in private preview so the
+            // remote can exercise first-time encoder startup on the same RTSP
+            // connection. A real plan can only enter via confirmed().
+            require(relay.current && (publish || relay.lab && preview) && width == WIDTH && height == HEIGHT)
             require(!json.has("route") && !json.has("sink") && !json.has("sinkPort") && !json.has("localMux"))
             require(if (broadcast) !fixture && overlay != null && !checkCodes && preview else maxSeconds <= 600)
             relay.consume()

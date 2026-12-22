@@ -27,7 +27,8 @@ internal class Program(
     private val callbacks = AtomicInteger()
     private val started = System.nanoTime()
     @Volatile private var encoder: VideoEncoder? = null
-    private val publisher = if (config.publish || interactive) Delivery(config, stats, timeline) { encoder?.sync() } else null
+    private val publisher = if (config.publish || interactive || config.relay?.lab == true)
+        Delivery(config, stats, timeline) { encoder?.sync() } else null
     val streaming get() = publisher?.relay == true
     val broadcast get() = publisher?.broadcast == true
     val paused get() = publisher?.paused == true

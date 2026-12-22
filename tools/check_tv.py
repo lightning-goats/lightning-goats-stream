@@ -52,7 +52,7 @@ def in_front(d):
 
 def artwork(control, out):
     info = control.call("launcher")
-    if info["label"] != "Lightning Goats Shield":
+    if info["label"] != "Lightning Goats Stream":
         raise RunError("Unexpected launcher label")
     for name in ("icon", "banner"):
         data = base64.b64decode(info[name], validate=True)
@@ -108,8 +108,22 @@ def exercise(device, control, lab, report, options, references):
     control.call("testPreflight")
     initial = wait(control, lambda s: not s["pairing"], 12)
     check(initial["pairResult"] == "ready" and initial["testSession"], "Private preflight failed")
-    control.call("start", **options, encode=True, relayTest=True, checkCodes=references is not None, limit=150)
+    control.call("start", **options, encode=False, relayTest=True, checkCodes=references is not None, limit=150)
     control.call("mute", enabled=False)
+    state = wait(control, lambda s: s.get("swaps", 0) > 90 and s.get("monitorSamples", 0) > 1000, 18)
+    check(state["preview"] and not state["streaming"] and not state.get("encoderStarts")
+          and not state.get("selectedEncoder") and not lab.gateway.sessions and not any(counts(lab)),
+          "The camera preview started a publisher")
+    report["private_preview"] = sample(state)
+    print("Preview is running without an encoder. Testing confirmed start on the same camera.", flush=True)
+    press(device, "center")
+    press(device, "left")
+    click(device, control, "stream")
+    wait(control, lambda s: s["reviewVisible"], 10)
+    press(device, "right")
+    press(device, "center")
+    wait(control, lambda s: s["streaming"] and s.get("encoderStarts") == 1, 10)
+    press(device, "back")
     wait(control, lambda s: s.get("receipts", 0) >= 4 and s.get("monitorSamples", 0) > 1000, 18)
     report["before"] = observe(control, lab, 7, references, paused=False)
     check(min(counts(lab)) > 70, "No media at both receivers")

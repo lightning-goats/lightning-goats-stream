@@ -193,7 +193,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val idle = program == null
         val paused = program?.paused == true
         val lab = program?.testGrant != null
-        val transmitting = !paused && (broadcasting || lab)
+        val transmitting = broadcasting || lab && program?.streaming == true
         standby.visibility = if (idle) View.VISIBLE else View.GONE
         start.visibility = if (idle) View.VISIBLE else View.GONE
         badge.setText(when {
@@ -215,6 +215,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         live.text = when {
             transmitting -> "Pause streaming"
             paused -> "Resume…"
+            lab -> "Start test…"
             else -> "Go live…"
         }
         val canBroadcast = saved && relay.paired && !managed && (idle || cameraInUse != null)
@@ -248,7 +249,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (broadcasting) "\n" + lastStats.routeLabel() else ""
         }
         if (settings.visibility == View.VISIBLE) {
-            val pairing = if (relay.paired) "Relay paired" else "Pair relay from the laptop"
+            val pairing = if (relay.paired) "Relay paired" else "On the laptop, run tools/shield-poc pair-relay"
             val mode = if (relay.held) "Broadcasts held" else "Manual start only"
             settings.text = getString(R.string.operator_settings,
                 if (program != null) lastStats.diagnostics() else pairing + "   •   " + mode)
@@ -288,7 +289,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun canReview(lab: Boolean): Boolean {
         if (!foreground || ending || exiting || fixtureControl || exitDialog != null) return false
         val current = program
-        if (lab) return managed && current?.testGrant != null && current.paused && current.hasSound
+        if (lab) return managed && current?.testGrant != null && !current.streaming && current.hasSound
         if (managed || relay.held || !vault.exists || !relay.paired) return false
         return current == null || (cameraInUse != null && !current.streaming && current.hasSound)
     }
@@ -317,7 +318,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun streamAction() {
         if (ending || exiting || relay.busy) return
-        if (program?.streaming == true) pauseStream() else relay.review(program?.testGrant)
+        if (program?.streaming == true) pauseStream() else relay.review(program?.testGrant, program?.paused == true)
     }
 
     private fun manualPreview() {
