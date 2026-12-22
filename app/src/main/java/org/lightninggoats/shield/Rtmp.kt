@@ -93,11 +93,16 @@ private fun DataOutputStream.u24(number: Int) {
     writeShort(number)
 }
 
-/** Intentionally interoperates only with tools/receiver.py. No arbitrary destination URL. */
-private class LabConnection(private val config: LabConfig) : Closeable {
+/** Only the protocol-speaking G1 receiver or the pinned Studio gateway.
+ * No arbitrary destination URL, server redirect or client-side provider key. */
+private class LabConnection(private val config: LabConfig, private val stats: Stats) : Closeable {
+    class SessionChanged : Exception()
     private external fun tcpInfo(fd: Int, values: LongArray): Boolean
     private val counters = runCatching { System.loadLibrary("g1_present"); LongArray(7) }.getOrNull()
     private val socket = Socket()
+    private val plan = config.relay
+    private val closed = AtomicBoolean()
+    @Volatile private var lastReceiptNs = 0L
     private lateinit var input: DataInputStream
     private lateinit var output: DataOutputStream
     private var chunk = 128
@@ -117,29 +122,64 @@ private class LabConnection(private val config: LabConfig) : Closeable {
         socket.soTimeout = 3500
         socket.tcpNoDelay = true
         socket.sendBufferSize = 128 * 1024
-        socket.connect(InetSocketAddress(config.sink, config.sinkPort), 3500)
-        output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 65536))
-        input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+        val transport = plan?.grant?.identity?.connect(socket) ?: socket.apply {
+            connect(InetSocketAddress(config.sink, config.sinkPort), 3500)
+        }
+        output = DataOutputStream(BufferedOutputStream(transport.getOutputStream(), 65536))
+        input = DataInputStream(BufferedInputStream(transport.getInputStream()))
         output.writeByte(3)
         output.write(ByteArray(1536))
         output.flush()
         require(input.readUnsignedByte() == 3)
         val hello = ByteArray(1536)
         input.readFully(hello)
-        val expected = ("G1SINK/" + config.route).toByteArray()
-        require(hello.copyOfRange(8, 8 + expected.size).contentEquals(expected))
+        val expected = plan?.challenge() ?: ("G1SINK/" + config.route).toByteArray()
+        if (!hello.copyOfRange(8, 8 + expected.size).contentEquals(expected)) throw SessionChanged()
         input.readFully(ByteArray(1536))
         output.write(hello)
         message(1, 0, 0, byteArrayOf(0, 0, 16, 0))
         chunk = 4096
-        val app = "g1-laboratory"
+        val app = plan?.grant?.identity?.application ?: "g1-laboratory"
         val endpoint = "rtmp://${config.sink.hostAddress}:${config.sinkPort}/$app"
-        command(0, "connect", 1, mapOf("app" to app, "tcUrl" to endpoint, "objectEncoding" to 0))
+        val url = if (plan != null) "rtmps://studio/" + app else endpoint
+        command(0, "connect", 1, mapOf("app" to app, "tcUrl" to url, "objectEncoding" to 0))
         expect("NetConnection.Connect.Success")
         command(0, "createStream", 2, null)
         expect("_result")
-        command(1, "publish", 0, null, config.route, "live")
+        command(1, "publish", 0, null, plan?.grant?.token ?: config.route, "live")
         expect("NetStream.Publish.Start")
+        if (plan != null) {
+            transport.soTimeout = 9000
+            lastReceiptNs = System.nanoTime()
+            // SSL input availability is not a reliable read signal. Drain the
+            // authenticated receipts independently of every network write.
+            Thread({ receipts(transport) }, "Studio-Receipts").apply { isDaemon = true; start() }
+        }
+    }
+
+    private fun receipts(transport: Socket) {
+        try {
+            val ack = ByteArray(16)
+            while (!closed.get()) {
+                input.readFully(ack)
+                require(ack.u8(0) == 3 && ack.u8(4) == 0 && ack.u16(5) == 4)
+                when (ack.u8(7)) {
+                    3 -> Unit
+                    4 -> {
+                        require(ack.u16(12) == 0x4c47 && ack.u8(14) <= 4 && ack.u8(15) <= 4)
+                        if (closed.get()) break
+                        lastReceiptNs = System.nanoTime()
+                        stats.receipt(lastReceiptNs, ack.u8(14), ack.u8(15))
+                    }
+                    else -> error("Unexpected relay response")
+                }
+            }
+        } catch (_: Exception) {
+            // The sending worker owns the reconnect and the bounded backoff.
+        } finally {
+            close()
+            runCatching { transport.close() }
+        }
     }
 
     private fun command(stream: Int, vararg fields: Any?) =
@@ -179,7 +219,8 @@ private class LabConnection(private val config: LabConfig) : Closeable {
     }
 
     fun sample(packet: Packet, stamp: Int) {
-        require(stamp in 0 until 0xffffff)
+        require(stamp >= 0 && !closed.get())
+        if (plan != null) check(System.nanoTime() - lastReceiptNs < 8_000_000_000L)
         if (packet.video) {
             val frame = binary {
                 writeByte(if (packet.key) 0x17 else 0x27)
@@ -195,7 +236,7 @@ private class LabConnection(private val config: LabConfig) : Closeable {
             message(8, 1, stamp, byteArrayOf(-81, 1) + packet.bytes)
         }
         // The isolated server sends only byte acknowledgements after publish.
-        while (input.available() >= 16) {
+        while (plan == null && input.available() >= 16) {
             val ack = ByteArray(16)
             input.readFully(ack)
             require(ack.u8(7) == 3)
@@ -209,23 +250,34 @@ private class LabConnection(private val config: LabConfig) : Closeable {
             1 -> 2
             else -> 3
         }
-        output.writeByte(channel)
-        output.u24(time)
-        output.u24(bytes.size)
-        output.writeByte(kind)
-        output.writeInt(Integer.reverseBytes(stream))
-        var offset = 0
-        while (offset < bytes.size) {
-            if (offset > 0) output.writeByte(192 or channel)
-            val length = minOf(chunk, bytes.size - offset)
-            output.write(bytes, offset, length)
-            offset += length
-        }
+        output.writeChunks(channel, kind, stream, time, bytes, chunk)
         output.flush()
     }
 
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        runCatching { socket.shutdownInput() }
+        runCatching { socket.shutdownOutput() }
         runCatching { socket.close() }
+    }
+}
+
+/** RTMP requires an extended time on every continuation at 04:39:37.215. */
+internal fun DataOutputStream.writeChunks(channel: Int, kind: Int, stream: Int, time: Int,
+                                          bytes: ByteArray, chunk: Int) {
+    require(time >= 0 && bytes.size in 1..0xffffff && chunk in 64..65536)
+    writeByte(channel)
+    u24(minOf(time, 0xffffff))
+    u24(bytes.size)
+    writeByte(kind)
+    writeInt(Integer.reverseBytes(stream))
+    var offset = 0
+    while (offset < bytes.size) {
+        if (offset > 0) writeByte(192 or channel)
+        if (time >= 0xffffff) writeInt(time)
+        val length = minOf(chunk, bytes.size - offset)
+        write(bytes, offset, length)
+        offset += length
     }
 }
 
@@ -249,7 +301,8 @@ internal class SendQueue {
 }
 
 internal class Publisher(
-    private val config: LabConfig, private val stats: Stats, private val sync: () -> Unit
+    private val config: LabConfig, private val stats: Stats,
+    private val fail: (String, Throwable) -> Unit, private val sync: () -> Unit
 ) : Closeable {
     private val packets = SendQueue()
     private val active = AtomicBoolean(true)
@@ -272,6 +325,7 @@ internal class Publisher(
     }
 
     fun offer(packet: Packet) {
+        if (!active.get()) return
         if (!packets.offer(packet)) overflow()
         val depth = packets.size
         stats.put("sendQueue", depth)
@@ -291,13 +345,16 @@ internal class Publisher(
 
     private fun send() {
         var backoff = 350L
+        var failedAttempts = 0
+        val target = if (config.relay == null) "G1" else "relay"
         var number = 0
         while (active.get()) {
-            val link = LabConnection(config)
+            val link = LabConnection(config, stats)
             connection = link
             requestReset.set(false)
             try {
-                stats.put("publish", "Connecting to G1")
+                if (!active.get()) break
+                stats.put("publish", "Connecting to " + target)
                 link.open()
                 number++
                 stats.increment("connections")
@@ -324,7 +381,7 @@ internal class Publisher(
                         if (!packet.key || video == null || (needsAudio && audio == null)) continue
                         link.headers(video!!, audio)
                         origin = packet.ptsUs
-                        stats.put("publish", "Sending to G1")
+                        stats.put("publish", "Sending to " + target)
                     }
                     if (packet.ptsUs < origin) continue
                     val before = System.nanoTime()
@@ -339,6 +396,7 @@ internal class Publisher(
                         stats.put("interleaveQueue", bufferedAudio.size)
                         link.sample(packet, ((packet.ptsUs - origin + 500) / 1000).toInt())
                         stats.increment("sentVideo")
+                        stats.increment("sentVideoBytes", packet.bytes.size.toLong())
                     } finally {
                         // Include failed calls. A socket write can block through a reset.
                         val after = System.nanoTime()
@@ -348,17 +406,26 @@ internal class Publisher(
                             link.observeSend(stats, number, slot)
                         }
                     }
-                    if (packet.ptsUs - origin > 3_000_000L) backoff = 350
+                    if (packet.ptsUs - origin > 3_000_000L) {
+                        backoff = 350
+                        failedAttempts = 0
+                    }
                 }
             } catch (exception: Exception) {
                 if (active.get()) {
                     stats.increment("publishRetries")
                     stats.put("publish", "Retry " + exception.javaClass.simpleName)
+                    if (config.relay != null && (exception is LabConnection.SessionChanged ||
+                            exception is javax.net.ssl.SSLHandshakeException || ++failedAttempts >= 10)) {
+                        fail("checkRelay", exception)
+                        break
+                    }
                 }
             } finally {
                 link.close()
                 connection = null
                 packets.clear()
+                if (config.relay != null) stats.receipt(0, 0, 0)
             }
             if (active.get()) {
                 runCatching { Thread.sleep(backoff) }
@@ -367,10 +434,14 @@ internal class Publisher(
         }
     }
 
-    override fun close() {
+    fun cancel() {
         active.set(false)
         connection?.close()
         worker.interrupt()
+    }
+
+    override fun close() {
+        cancel()
         if (worker.isAlive) worker.join(2000)
     }
 }

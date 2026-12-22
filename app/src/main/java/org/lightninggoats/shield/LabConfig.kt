@@ -19,7 +19,29 @@ internal fun privateIp(host: String, loopback: Boolean): InetAddress {
     return address
 }
 
-internal class LabConfig(json: JSONObject) {
+internal class LabConfig private constructor(json: JSONObject, val relay: RelayPlan?) {
+    constructor(json: JSONObject) : this(json, null)
+
+    companion object {
+        private val allowed = setOf("cmd", "fixture", "source", "sourcePort", "path", "width", "height",
+            "user", "password", "preview", "overlay", "checkCodes", "encode", "sink", "sinkPort",
+            "route", "localMux", "limit", "relayTest")
+
+        fun diagnostic(json: JSONObject, session: RelayPlan?): LabConfig {
+            require(session == null || session.lab)
+            return LabConfig(json, session)
+        }
+
+        /** Only constructed by the on-screen confirmation with a fresh plan.
+         * Re-serialize the saved profile so diagnostic fields cannot cross over. */
+        fun confirmed(camera: LabConfig, session: RelayPlan): LabConfig {
+            require(!session.lab && session.current && !camera.encode && camera.preview)
+            val plain = StationProfile.serialize(camera)
+            val data = try { StationProfile.settings(plain) } finally { plain.fill(0) }
+            return LabConfig(data.put("encode", true).put("limit", session.remaining), session)
+        }
+    }
+
     val fixture = json.optBoolean("fixture", true)
     val camera = privateIp(json.optString("source", "127.0.0.1"), fixture)
     val port = json.optInt("sourcePort", LAB_PORT)
@@ -32,26 +54,34 @@ internal class LabConfig(json: JSONObject) {
     val overlay = if (json.has("overlay")) OverlayOrigin(json.getString("overlay"), fixture) else null
     val checkCodes = json.optBoolean("checkCodes")
     val encode = json.optBoolean("encode", false)
-    val sink = privateIp(json.optString("sink", "127.0.0.1"), true)
-    val sinkPort = json.optInt("sinkPort")
+    val sink = relay?.grant?.identity?.via ?: privateIp(json.optString("sink", "127.0.0.1"), true)
+    val sinkPort = if (relay != null) RELAY_PORT else json.optInt("sinkPort")
     val route = json.optString("route")
     val localMux = json.optBoolean("localMux") && fixture
     val maxSeconds = json.optInt("limit", 600)
     val publish get() = encode && !localMux
+    val broadcast get() = relay?.lab == false
     // ADB reverse coalesces RTSP data into bursts. Keep the lower lead time
     // for direct LAN fixtures and cameras and report the difference.
     val playoutLeadUs = if (fixture && camera.isLoopbackAddress) 360_000L else 240_000L
 
     init {
+        require(json.keys().asSequence().all { it in allowed })
+        require(!json.has("relayTest") || json.get("relayTest") == true)
+        require(json.has("relayTest") == (relay?.lab == true))
         require(port in 1..65535 && path.matches(Regex("""/[a-zA-Z0-9_/-]{1,96}""")) && !path.contains("//"))
         require(!fixture || (port == LAB_PORT && path == "/fixture" && camera == sink))
-        val maximum = if (!fixture && !encode && overlay != null) 43200 else 4200
+        val maximum = if (!fixture && (!encode || broadcast) && overlay != null) 43200 else 4200
         require(maxSeconds in 1..maximum && width in 160..3840 && height in 120..2160)
         require(!localMux || (encode && maxSeconds <= 150))
         require(!checkCodes || (overlay != null && publish && sink.isLoopbackAddress))
         require(user.length <= 256 && password.length <= 256)
         require((user + password).none { it.isISOControl() })
-        if (publish) {
+        if (relay != null) {
+            require(relay.current && publish && width == WIDTH && height == HEIGHT)
+            require(!json.has("route") && !json.has("sink") && !json.has("sinkPort") && !json.has("localMux"))
+            require(if (broadcast) !fixture && overlay != null && !checkCodes && preview else maxSeconds <= 600)
+        } else if (publish) {
             require(sinkPort == RECEIVER_PORT)
             require(route.matches(Regex("poc-[0-9a-f]{24}")))
         }
@@ -90,6 +120,40 @@ internal class Stats {
 
     @Synchronized fun hasError() = data.has("error")
 
+    @Synchronized fun receipt(timeNs: Long, youtube: Int, zap: Int) {
+        data.put("receiptNs", timeNs)
+        data.put("youtubeRoute", youtube)
+        data.put("zapRoute", zap)
+        if (timeNs > 0) increment("receipts")
+    }
+
+    private fun recentReceipt() = data.optLong("receiptNs") > 0 &&
+        System.nanoTime() - data.optLong("receiptNs") in 0..3_000_000_000L
+
+    @Synchronized fun diagnostics(): String {
+        val elapsed = ((System.nanoTime() - data.optLong("startedNs")) / 1_000_000_000.0).coerceAtLeast(1.0)
+        fun fps(key: String) = String.format(java.util.Locale.ROOT, "%.1f", data.optLong(key) / elapsed)
+        val rate = (data.optLong("sentVideoBytes") * .008 / elapsed).toInt()
+        val averages = "Session  " + elapsed.toInt() + " s    •    FPS    Camera " + fps("source") +
+            "    Program " + fps("rendered") + "    HTML " + fps("overlayLatches") + "    TV " + fps("swaps")
+        val timing = "Missed " + data.optLong("missed") + "    Repeated " + data.optLong("repeats") +
+            "    HTML repeats " + data.optLong("overlayRepeats") + "    Video " + rate + " kb/s"
+        return averages + "\n" + timing
+    }
+
+    @Synchronized fun routeLabel(): String {
+        if (!recentReceipt()) return "Waiting for relay receipt    •    Playback and Nostr status unknown"
+        fun hint(key: String) = when (data.optInt(key)) {
+            0 -> "off"
+            1 -> "connecting"
+            2 -> "sending"
+            3 -> "ingest accepted"
+            else -> "retrying"
+        }
+        return "YouTube " + hint("youtubeRoute") + "    •    zap.stream " + hint("zapRoute") +
+            "    •    Playback and Nostr status unknown"
+    }
+
     @Synchronized fun event(message: String) {
         if (log.size >= 1500) {
             log.removeFirst()
@@ -117,10 +181,15 @@ internal class Stats {
     }
 
     @Synchronized fun label(stopped: Boolean = false): String {
-        if (data.optString("scene") == "html" && !data.has("error")) {
+        if (!stopped && data.optString("scene") == "html" && !data.has("error")) {
             val overlay = if (data.optBoolean("overlaySynchronized")) "HTML connected" else "Waiting for HTML"
-            return "Camera   •   1080p   •   $overlay   •   " +
-                if (data.has("sentVideo")) "Private verification" else "Preview only"
+            val mode = when {
+                data.optBoolean("broadcast") -> if (recentReceipt()) "Relay receiving    •    Camera audio"
+                    else "Broadcast    •    " + data.optString("publish", "Starting")
+                data.optBoolean("encoderEnabled") -> "Private verification"
+                else -> "Preview only"
+            }
+            return "Camera   •   1080p30   •   $overlay   •   " + mode
         }
         val heading = when {
             data.has("error") -> "Stopped   •   " + data.optString("error") + "   •   "

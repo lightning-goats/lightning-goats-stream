@@ -196,7 +196,15 @@ internal class Audio(
                 if (!pcm.hasRemaining()) {
                     val stamp = outputTime.packetStartUs()
                     encoder?.let { submit(it, pcm.array(), stamp, ::drainEncoder) }
-                    monitor(pcm.array())
+                    try {
+                        monitor(pcm.array())
+                    } catch (_: RuntimeException) {
+                        // A TV output error must not interrupt the encoder.
+                        muted.set(true)
+                        runCatching { speaker?.release() }
+                        speaker = null
+                        stats.increment("monitorErrors")
+                    }
                     stats.increment("pcmSamples", 1024)
                     pcm.clear()
                 }
@@ -223,6 +231,8 @@ internal class Audio(
                 .build().also { it.play() }
         }
         val written = speaker!!.write(data, 0, data.size, AudioTrack.WRITE_NON_BLOCKING)
+        if (written < 0) error("AudioTrack unavailable")
+        if (written > 0) stats.increment("monitorSamples", written.toLong() / 4)
         if (written != data.size) stats.increment("monitorDrops")
     }
 

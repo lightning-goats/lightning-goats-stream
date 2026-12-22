@@ -41,7 +41,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var preview: Button
     private lateinit var sound: Button
     private lateinit var profileAction: Button
+    private lateinit var live: Button
+    private lateinit var hold: Button
+    private lateinit var unlink: Button
+    private lateinit var extra: LinearLayout
+    private lateinit var relay: RelayPanel
     private lateinit var vault: ProfileVault
+    private var foreground = false
+    private var broadcasting = false
     private var cameraInUse: LabConfig? = null
     private val handler = Handler(Looper.getMainLooper())
     private var program: Program? = null
@@ -65,7 +72,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var ending = false
     private val tick = object : Runnable {
         override fun run() {
-            if (program != null && panel.isShown) status.text = lastStats.label()
+            if (program != null && panel.isShown) presentStatus()
             handler.postDelayed(this, 1000)
         }
     }
@@ -81,6 +88,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         vault = ProfileVault(noBackupFilesDir, "camera")
+        relay = RelayPanel(this, { foreground && program == null && !ending && !fixtureControl }, { message ->
+            refreshProfile()
+            if (message != null) status.text = message
+        }, ::startConfirmed)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(8, 24, 29)) }
         screen = SurfaceView(this)
         // A fixed 1080p surface avoids allocating a 4K TV framebuffer.
@@ -116,23 +127,29 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         settings.visibility = View.GONE
         panel.addView(settings)
         val buttons = LinearLayout(this)
-        fun button(label: String, onClick: () -> Unit): Button {
+        fun button(label: String, row: LinearLayout = buttons, onClick: () -> Unit): Button {
             val widget = Button(this).apply {
                 text = label
                 textSize = 14f
                 isAllCaps = false
                 setOnClickListener { onClick() }
             }
-            buttons.addView(widget, LinearLayout.LayoutParams(0, dp(58), 1f))
+            row.addView(widget, LinearLayout.LayoutParams(0, dp(58), 1f))
             return widget
         }
         start = button("Start preview") { manualPreview() }
+        live = button("Go live…") { if (vault.exists) relay.review() }
         stop = button("Stop") { end() }
         preview = button("Detach preview") { setPreview(!attached) }
         sound = button("Unmute TV") { setMute(program?.muted?.get() != true) }
         button("Settings") { showSettings(settings.visibility != View.VISIBLE) }
         profileAction = button("Save camera") { confirmProfile() }
         panel.addView(buttons)
+        extra = LinearLayout(this).apply { visibility = View.GONE }
+        hold = button("Hold broadcasts", extra) { toggleHold() }
+        unlink = button("Forget relay", extra) { relay.forget() }
+        button("Close settings", extra) { showSettings(false); if (program == null) start.requestFocus() else stop.requestFocus() }
+        panel.addView(extra)
         root.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
         refreshProfile()
@@ -140,6 +157,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         handler.post(tick)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             control = Control(::command) {
+                relay.disconnect()
                 if (managed) end()
                 if (fixtureControl) {
                     fixtureControl = false
@@ -152,8 +170,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun refreshProfile() {
         val saved = vault.exists && !fixtureControl
         start.text = if (saved) "Camera preview" else "Test preview"
+        val idle = program == null
+        start.isEnabled = idle && !relay.busy
+        stop.isEnabled = !idle
+        preview.visibility = if (!idle) View.VISIBLE else View.GONE
+        sound.visibility = if (!idle) View.VISIBLE else View.GONE
+        stop.visibility = if (!idle) View.VISIBLE else View.GONE
+        stop.text = if (broadcasting) "Stop broadcast" else "Stop"
+        live.visibility = if (saved && relay.paired && idle) View.VISIBLE else View.GONE
+        live.isEnabled = !relay.held && !relay.busy
+        hold.text = if (relay.held) "Release hold" else "Hold broadcasts"
+        hold.isEnabled = !fixtureControl && !managed
+        unlink.visibility = if (idle && relay.paired && !fixtureControl) View.VISIBLE else View.GONE
+        unlink.isEnabled = !relay.busy
         val canSave = cameraInUse != null && managed && !ending
         profileAction.visibility = if (canSave || (saved && program == null)) View.VISIBLE else View.GONE
+        profileAction.isEnabled = !relay.busy
         profileAction.text = when {
             !canSave -> "Forget camera"
             saved -> "Update camera"
@@ -161,21 +193,58 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         if (program == null) {
             signature.visibility = if (saved) View.GONE else View.VISIBLE
-            status.text = if (saved) "Camera ready   •   1080p + HTML   •   Off air"
+            val mode = if (relay.held) "On hold" else if (relay.paired) "Relay paired" else "Relay unpaired"
+            status.text = if (saved) "Camera ready   •   1080p + HTML   •   " + mode + "   •   Off air"
                           else "No camera saved   •   Private test   •   Off air"
+        }
+        if (settings.isShown) presentStatus()
+    }
+
+    private fun presentStatus() {
+        if (program != null) {
+            sound.text = if (program?.muted?.get() == false) "Mute TV" else "Unmute TV"
+            status.text = if (ending) "Stopping…" else lastStats.label() +
+                if (broadcasting) "\n" + lastStats.routeLabel() else ""
+        }
+        if (settings.visibility == View.VISIBLE) {
+            val pairing = if (relay.paired) "Relay paired" else "Pair relay from the laptop"
+            val mode = if (relay.held) "Broadcasts held" else "Manual start only"
+            settings.text = getString(R.string.operator_settings,
+                if (program != null) lastStats.diagnostics() else pairing + "   •   " + mode)
+        }
+    }
+
+    private fun toggleHold() {
+        if (fixtureControl || managed) return
+        val value = !relay.held
+        val saved = relay.setHold(value)
+        if (value && broadcasting) end()
+        refreshProfile()
+        if (!saved) status.setText(R.string.hold_failed)
+    }
+
+    private fun savedPreview(): LabConfig {
+        val plain = vault.read()
+        return try { StationProfile.preview(plain) } finally { plain.fill(0) }
+    }
+
+    private fun startConfirmed(plan: RelayPlan) {
+        if (!foreground || program != null || relay.held || fixtureControl) return
+        try {
+            check(begin(LabConfig.confirmed(savedPreview(), plan), false))
+        } catch (_: Exception) {
+            status.setText(R.string.broadcast_unavailable)
         }
     }
 
     private fun manualPreview() {
-        if (program != null) return
+        if (program != null || relay.busy) return
         if (fixtureControl || !vault.exists) {
             begin(LabConfig(JSONObject()), false)
             return
         }
         try {
-            val plain = vault.read()
-            val config = try { StationProfile.preview(plain) } finally { plain.fill(0) }
-            begin(config, false)
+            begin(savedPreview(), false)
         } catch (_: Exception) {
             status.setText(R.string.camera_unavailable)
         }
@@ -255,10 +324,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun begin(config: LabConfig, byHost: Boolean): Boolean {
-        if (program != null || ending) return false
+        if (program != null || ending || relay.busy || !foreground) return false
+        if (config.broadcast && (byHost || relay.held || fixtureControl)) return false
         releaseWifiHint()
         if (wifiHint != null || watchingWifi) return false
         managed = byHost
+        broadcasting = config.broadcast
         supervisedUpload = byHost && config.fixture && config.publish && !config.preview && config.maxSeconds <= 700
         val engine = Program(config, noBackupFilesDir, browserHost) { finished ->
             runOnUiThread {
@@ -271,6 +342,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     program = null
                     cameraInUse = null
                     managed = false
+                    broadcasting = false
                     ending = false
                     start.isEnabled = true
                     screen.keepScreenOn = false
@@ -294,9 +366,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         setPreview(config.preview)
         setMute(true)
         start.isEnabled = false
+        showSettings(false)
+        presentStatus()
         stop.requestFocus()
-        settings.visibility = View.GONE
-        panel.visibility = if (attached) View.GONE else View.VISIBLE
+        panel.visibility = if (attached && !broadcasting) View.GONE else View.VISIBLE
         if (supervisedUpload) {
             try {
                 FixtureTransfer.launch(this, engine)
@@ -309,6 +382,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 supervisedUpload = false
                 program = null
                 managed = false
+                broadcasting = false
+                refreshProfile()
                 sourceLabel.text = idleLabel
                 start.isEnabled = true
                 return false
@@ -342,24 +417,32 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun showSettings(visible: Boolean) {
         panel.visibility = View.VISIBLE
         settings.visibility = if (visible) View.VISIBLE else View.GONE
+        extra.visibility = settings.visibility
+        presentStatus()
     }
 
     private fun command(request: JSONObject): JSONObject {
         val ok = JSONObject().put("ok", true)
-        return when (request.getString("cmd")) {
+        return try { when (request.getString("cmd")) {
             "probe" -> Capabilities.report(this).put("ok", true)
             "testControls" -> {
-                if (program != null) return ok.put("ok", false)
+                if (program != null || relay.busy) return ok.put("ok", false)
                 fixtureControl = true
                 refreshProfile()
                 start.requestFocus()
                 ok
             }
-            "start" -> ok.put("ok", begin(LabConfig(request), true))
+            "pairRelay" -> ok.put("ok", relay.pair(request, false))
+            "pairTest" -> ok.put("ok", relay.pair(request, true))
+            "testPreflight" -> ok.put("ok", relay.testPreflight())
+            "start" -> ok.put("ok", begin(relay.diagnostic(request), true))
             "status" -> lastStats.sample().apply {
                 put("ok", true)
                 put("running", program != null)
                 put("cameraSaved", vault.exists)
+                put("broadcasting", broadcasting)
+                put("managed", managed)
+                relay.status(this)
                 put("preview", attached && screen.holder.surface.isValid)
                 put("muted", program?.muted?.get() ?: true)
                 put("settingsVisible", panel.isShown && settings.isShown)
@@ -377,19 +460,30 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "slow" -> ok.also { if (managed) program?.slow(request.getLong("ms")) }
             "dismiss" -> ok.also { if (managed && attached) panel.visibility = View.GONE }
             else -> ok.put("ok", false)
+        } } catch (error: Exception) {
+            // Report only our error class and source location for the debug
+            // harness. Never return a request, exception message or stack.
+            lastStats.put("controlError", error.javaClass.simpleName)
+            val location = error.stackTrace.firstOrNull { it.className.startsWith("org.lightninggoats.shield.") }
+            if (location != null) lastStats.put("controlLocation", location.fileName + ":" + location.lineNumber)
+            ok.put("ok", false)
         }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (panel.visibility != View.VISIBLE && keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)) {
-            if (program != null) status.text = lastStats.label()
+            presentStatus()
             panel.visibility = View.VISIBLE
             stop.requestFocus()
             return true
         }
+        if (keyCode == KeyEvent.KEYCODE_BACK && settings.visibility == View.VISIBLE) {
+            showSettings(false)
+            if (program == null) start.requestFocus() else stop.requestFocus()
+            return true
+        }
         if (keyCode == KeyEvent.KEYCODE_BACK && program != null) {
-            if (settings.visibility == View.VISIBLE) showSettings(false)
-            else if (attached) panel.visibility = View.GONE
+            if (attached) panel.visibility = View.GONE
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -400,7 +494,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (attached) program?.attach(holder.surface)
     }
     override fun surfaceDestroyed(holder: SurfaceHolder) { program?.attach(null) }
+    override fun onStart() {
+        super.onStart()
+        foreground = true
+    }
     override fun onStop() {
+        foreground = false
+        relay.cancel()
+        relay.disconnect()
         releaseWifiHint()
         program?.stats?.increment("activityStops")
         if (!supervisedUpload) end()

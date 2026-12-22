@@ -27,7 +27,7 @@ internal class Program(
     private val callbacks = AtomicInteger()
     private val started = System.nanoTime()
     private var encoder: VideoEncoder? = null
-    private var publisher: Publisher? = null
+    @Volatile private var publisher: Publisher? = null
     @Volatile private var preview: Preview? = null
     @Volatile private var source: Rtsp? = null
     @Volatile private var stage = "startup"
@@ -40,6 +40,7 @@ internal class Program(
     fun start() = owner.start()
     fun stop() {
         running.set(false)
+        publisher?.cancel()
         source?.close()
         LockSupport.unpark(owner)
     }
@@ -66,6 +67,10 @@ internal class Program(
                 stage = "decoder"
                 decoder = VideoDecoder(tracks.first(), config, output, timeline, timing, stats, ::fail)
                 val sound = tracks.getOrNull(1)
+                if (config.relay != null && sound == null) {
+                    fail("cameraAudioMissing", IllegalStateException())
+                    return@Rtsp
+                }
                 if (sound != null) {
                     audio = Audio(sound, publisher, timing, stats, muted, ::fail).also { it.start() }
                 }
@@ -134,6 +139,9 @@ internal class Program(
                 HtmlScene(page)
             } ?: Scene(config.fixture)
             stats.put("scene", if (overlay == null) "test" else "html")
+            stats.put("broadcast", config.broadcast)
+            stats.put("encoderEnabled", config.encode)
+            stats.put("startedNs", started)
             val blit = Quad()
             check(glGetError() == GL_NO_ERROR)
             val tv = Preview(egl, surface, stats)
@@ -144,7 +152,7 @@ internal class Program(
             }
             val output = Surface(sourceTexture)
             inputSurface = output
-            if (config.publish) publisher = Publisher(config, stats) { encoder?.sync() }
+            if (config.publish) publisher = Publisher(config, stats, ::fail) { encoder?.sync() }
             if (config.encode) {
                 stage = "encoder"
                 val file = if (config.localMux) File(directory, "smoke.mp4") else null

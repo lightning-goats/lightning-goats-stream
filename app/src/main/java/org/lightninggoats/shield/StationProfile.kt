@@ -25,15 +25,18 @@ internal object StationProfile {
         return json.toString().toByteArray().also { preview(it) }
     }
 
-    fun preview(plain: ByteArray): LabConfig {
+    fun preview(plain: ByteArray) = LabConfig(settings(plain))
+
+    fun settings(plain: ByteArray): JSONObject {
         require(plain.size in 1..4096)
         val json = JSONObject(plain.toString(Charsets.UTF_8))
         require(json.keys().asSequence().toSet() == fields && json.get("version") == 1)
         require(json.get("port") is Int)
         for (field in fields - setOf("version", "port")) require(json.get(field) is String)
         require(json.getString("user").isNotEmpty() && json.getString("password").isNotEmpty())
-        return LabConfig(json.put("fixture", false).put("sourcePort", json.getInt("port"))
-            .put("encode", false).put("preview", true).put("limit", 43200))
+        json.remove("version")
+        return json.put("fixture", false).put("sourcePort", json.remove("port"))
+            .put("encode", false).put("preview", true).put("limit", 43200)
     }
 }
 

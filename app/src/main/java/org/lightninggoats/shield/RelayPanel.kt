@@ -1,0 +1,207 @@
+package org.lightninggoats.shield
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.os.Handler
+import android.os.Looper
+import android.view.WindowManager
+import org.json.JSONObject
+import kotlin.concurrent.thread
+
+/** One expiring invitation or on-TV confirmation at a time. The test
+ * credential is memory-only and never opens the broadcaster's vault. */
+internal class RelayPanel(
+    private val tv: Activity,
+    private val idle: () -> Boolean,
+    private val refresh: (String?) -> Unit,
+    private val confirmed: (RelayPlan) -> Unit
+) {
+    private val vault = ProfileVault(tv.noBackupFilesDir, "relay")
+    private val handler = Handler(Looper.getMainLooper())
+    private val prefs = tv.getSharedPreferences("operator", Activity.MODE_PRIVATE)
+    private var dialog: AlertDialog? = null
+    private var generation = 0L
+    private var testPlan: RelayPlan? = null
+    private var result = "idle"
+    var busy = false
+        private set
+    var held = runCatching { prefs.getBoolean("hold", false) }.getOrDefault(true)
+        private set
+    val paired get() = vault.exists
+
+    fun status(state: JSONObject) {
+        state.put("relaySaved", paired).put("pairing", busy).put("pairResult", result)
+            .put("held", held).put("testSession", testPlan != null)
+    }
+
+    fun setHold(value: Boolean): Boolean {
+        if (value) {
+            held = true // Even a storage failure must stop this process.
+            cancel()
+        }
+        val ok = runCatching { prefs.edit().putBoolean("hold", value).commit() }.getOrDefault(false)
+        if (ok) held = value
+        return ok
+    }
+
+    private fun finish(state: String, label: String? = null) {
+        generation++
+        busy = false
+        result = state
+        dialog?.dismiss()
+        dialog = null
+        refresh(label)
+    }
+
+    fun cancel() {
+        testPlan = null
+        testGrant = null
+        if (busy) finish("cancelled")
+    }
+
+    private fun question(title: String, description: String, action: String, seconds: Long,
+                         accept: () -> Unit) {
+        val ticket = generation
+        val box = AlertDialog.Builder(tv)
+            .setTitle(title).setMessage(description)
+            .setNegativeButton("Cancel") { _, _ -> cancel() }
+            .setOnCancelListener { cancel() }
+            .setPositiveButton(action) { _, _ ->
+                if (ticket == generation && idle()) accept() else cancel()
+            }.create()
+        dialog = box
+        box.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        box.show()
+        box.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
+        handler.postDelayed({
+            if (generation == ticket && dialog === box && box.isShowing) finish("expired", "Confirmation expired")
+        }, seconds * 1000)
+    }
+
+    fun forget() {
+        if (!idle() || busy || !paired) return
+        busy = true
+        question("Forget this relay?", "Remove this Shield’s publish permission from local storage. " +
+            "Revoke it on LG1 too. This leaves the camera profile unchanged.", "Forget relay", 60) {
+            try {
+                vault.clear()
+                finish("forgotten", "Relay forgotten   •   Off air")
+            } catch (_: Exception) {
+                finish("failed", "Could not remove pairing   •   Revoke on LG1")
+            }
+        }
+    }
+
+    /** ADB carries only the one-use code and a public certificate. A new
+     * credential is generated locally and never sent back to the laptop. */
+    fun pair(request: JSONObject, lab: Boolean): Boolean {
+        check(idle() && !busy && testPlan == null && testGrant == null)
+        require(request.keys().asSequence().toSet() == setOf("cmd", "identity", "code"))
+        val identity = RelayIdentity(request.getJSONObject("identity"), lab)
+        val code = request.get("code") as? String ?: return false
+        if (!code.matches(Regex("[0-9]{6}"))) return false
+        busy = true
+        result = "confirm"
+        val ticket = ++generation
+        fun enroll() {
+            result = "checking"
+            refresh(if (lab) null else "Checking relay…")
+            thread(name = "Studio-Enrollment") {
+                val grant = runCatching { identity.enroll(code) }.getOrNull()
+                handler.post {
+                    if (ticket != generation) return@post
+                    if (grant == null || !idle()) {
+                        finish("failed", if (lab) null else "Pairing failed   •   Check the relay and code")
+                    } else if (lab) {
+                        // Preflight once the separate mock gateway is listening.
+                        testGrant = grant
+                        finish("enrolled")
+                    } else {
+                        try {
+                            val plain = grant.sealedInput()
+                            try { vault.write(plain) } finally { plain.fill(0) }
+                            finish("paired", "Relay paired   •   Off air")
+                        } catch (_: Exception) {
+                            finish("failed", "Failed to save pairing   •   Revoke on LG1")
+                        }
+                    }
+                }
+            }
+        }
+        if (lab) enroll()
+        else question(if (paired) "Replace the current relay?" else "Pair with LG1?",
+            "Compare with the fingerprint on the laptop\n\n" + identity.fingerprint +
+                "\n\nConfirm only if it matches. Pairing leaves broadcasting off.",
+            "Pair relay", 110, ::enroll)
+        return true
+    }
+
+    private var testGrant: RelayGrant? = null
+    fun disconnect() {
+        testGrant = null
+        testPlan = null
+        if (result == "confirm" || result == "checking") cancel()
+    }
+
+    fun testPreflight(): Boolean {
+        val grant = testGrant ?: return false
+        if (!idle() || busy || !grant.identity.laboratory) return false
+        testGrant = null
+        testPlan = null
+        busy = true
+        result = "checking"
+        val ticket = ++generation
+        thread(name = "Studio-Test-Preflight") {
+            val plan = runCatching { grant.inspect() }.getOrNull()
+            handler.post {
+                if (ticket == generation) {
+                    testPlan = plan?.takeIf { idle() && it.lab && it.current }
+                    finish(if (testPlan != null) "ready" else "failed")
+                }
+            }
+        }
+        return true
+    }
+
+    fun diagnostic(request: JSONObject): LabConfig {
+        check(!busy)
+        val plan = if (request.optBoolean("relayTest")) requireNotNull(testPlan) else null
+        testPlan = null
+        return LabConfig.diagnostic(request, plan)
+    }
+
+    /** This action has no equivalent in the ADB control protocol. */
+    fun review() {
+        if (!idle() || busy || !paired || held || testPlan != null || testGrant != null) return
+        busy = true
+        result = "reviewing"
+        val ticket = ++generation
+        refresh("Checking destinations   •   Off air")
+        thread(name = "Studio-Preflight") {
+            val plan = runCatching {
+                val plain = vault.read()
+                val grant = try { RelayGrant.restore(plain) } finally { plain.fill(0) }
+                grant.inspect()
+            }.getOrNull()
+            handler.post {
+                if (ticket != generation) return@post
+                if (plan == null || !plan.current || plan.lab || held || !idle()) {
+                    finish("failed", "Relay unavailable   •   Check LG1, HOME and pairing   •   Off air")
+                    return@post
+                }
+                val notes = if (plan.notes) "HOME may publish public Nostr notes." else "Nostr notes are disarmed."
+                val warning = if (plan.plaintext) "\nWarning — zap.stream uses unencrypted RTMP." else ""
+                question("Send to " + plan.destinations + "?",
+                    "This can start a public broadcast. Camera audio is on even when the TV is muted.\n\n" +
+                        "1080p30   •   HTML overlay   •   Up to " + ((plan.remaining + 59) / 60) +
+                        " min\n" + notes + warning + "\n\nKeep Studio open. OK opens controls to stop.",
+                    "Start broadcast", 55) {
+                    if (plan.current && !held && idle()) {
+                        finish("confirmed")
+                        confirmed(plan)
+                    } else finish("expired", "Confirmation expired   •   Off air")
+                }
+            }
+        }
+    }
+}
