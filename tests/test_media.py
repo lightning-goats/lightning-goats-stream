@@ -11,13 +11,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_transport import check
 from device import RunError
 from fixture import generate, nested_adts
-from measurements import arrival_interruptions, display_window, preview_stages, receiver_latency, trend_row
+from measurements import (arrival_interruptions, comparison_mode, display_window,
+                          preview_stages, receiver_latency, trend_row)
 from reporting import check_window
 from run_g1 import trial_plan
 from wire import decode_qr, decoded, flash_tone, packet_summary, span_ms, TEST_CODES
 
 
 class MediaSuite(unittest.TestCase):
+    def test_encode_only_window_rejects_single_unreported_tv_swap(self):
+        meta = {"first": 120, "preview": False}
+        samples = [{"hostNs": int(1e9 * (120 + second)), "preview": False} for second in (1, 40, 604)]
+        events = {"p": np.array([[18000, 0, 0]])}
+        clean = comparison_mode(meta, events, samples, 0, 0, 600)
+        self.assertTrue(clean["consistent"])
+        invalid = comparison_mode(meta, events, samples, 0, 10, 600)
+        self.assertFalse(invalid["consistent"])
+        self.assertEqual(invalid["submitted_swaps"], 1)
+        samples[0]["preview"] = True
+        self.assertFalse(comparison_mode(meta, events, samples, 0, 0, 600)["consistent"])
+        self.assertFalse(comparison_mode(meta, events, [], 0, 0, 600)["consistent"])
+
     def test_preview_stage_latency_separates_regular_samples_from_all_slow_calls(self):
         events = {"q": np.array([[0, 1, 100000000], [30, 1, 1500000], [31, 1, 510000000],
                                  [44, 1, 8000000], [60, 2, 2000000], [90, 2, 200000000]])}

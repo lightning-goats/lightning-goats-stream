@@ -232,6 +232,14 @@ class ReportTests(unittest.TestCase):
         rows[-1]["elapsed"] = 610
         self.assertEqual(preview_cost(rows)["preview_increment"]["cpu_pct"], 10)
         self.assertEqual(preview_cost(rows)["encode_increment"]["cpu_pct"], 21)
+        for row in rows:
+            row["resources"]["first_600"] = row["resources"]["steady"]
+            row["first_600"] = {"mode": {"consistent": True}}
+        rows[1]["steady"] = {"mode": {"consistent": False}}
+        self.assertNotIn("preview_increment", preview_cost(rows))
+        self.assertEqual(preview_cost(rows, "first_600")["preview_increment"]["cpu_pct"], 10)
+        rows[0]["first_600"]["mode"]["consistent"] = False
+        self.assertNotIn("preview_increment", preview_cost(rows, "first_600"))
 
     def test_observations_only_during_active_interval(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(observations, "EVIDENCE", Path(directory)):

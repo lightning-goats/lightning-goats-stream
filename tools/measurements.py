@@ -403,6 +403,20 @@ def trend_row(left, metrics, first, samples, memory):
     }
 
 
+def comparison_mode(meta, events, samples, origin, left, seconds):
+    """Cross-check the requested B mode against device status and actual TV swaps."""
+    begin = int(origin + 30 * left)
+    end = begin + int(seconds * 30)
+    swaps = events["p"][:, 0]
+    submissions = int(np.count_nonzero((swaps >= begin) & (swaps < end)))
+    observations = [s["preview"] for s in samples if "preview" in s and
+                    left <= s["hostNs"] / 1e9 - meta["first"] < left + seconds]
+    changes = sum(value != meta["preview"] for value in observations)
+    return {"from_first_media_s": left, "seconds": seconds, "submitted_swaps": submissions,
+            "status_samples": len(observations), "unexpected_status": changes,
+            "consistent": bool(observations) and not changes and bool(submissions) == meta["preview"]}
+
+
 def faults(directory, meta, all_arrivals, samples, events):
     actions = json_lines(directory / "actions.jsonl")
     start = meta["first"]
@@ -532,6 +546,17 @@ def analyze_trial(directory):
     if meta["warmup"]:
         result["warmup_metrics"] = window(*args, 0, meta["warmup"])
     result["steady"] = window(*args, meta["warmup"], meta["seconds"])
+    if meta["id"].startswith("B-"):
+        origin = int(analysis["ids"][0]) if analysis and analysis["frames"] else 0
+        result["steady"]["mode"] = comparison_mode(meta, events, samples, origin, meta["warmup"], meta["seconds"])
+        # Preserve a second, fixed window from first media for all three modes.
+        # No arbitrary splicing or per-mode shift is allowed in the comparison.
+        initial = window(*args, 0, meta["seconds"])
+        initial["mode"] = comparison_mode(meta, events, samples, origin, 0, meta["seconds"])
+        result["first_600"] = initial
+        result["resources"]["first_600"] = resource_window(
+            [s for s in samples if 0 <= s["hostNs"] / 1e9 - meta["first"] < meta["seconds"]],
+            [m for m in json_lines(directory / "memory.jsonl") if 0 <= m["at"] < meta["seconds"]])
     if analysis and arrivals:
         result["interruptions"] = arrival_interruptions(events, samples, analysis["ids"], arrivals[0],
                                                        meta["warmup"], meta["seconds"])

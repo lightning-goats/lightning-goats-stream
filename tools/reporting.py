@@ -158,6 +158,8 @@ def decision(trial):
             failures.append("Unexpected duplicate or missing session")
     elif "steady" in trial and name not in ("smoke", "camera-smoke"):
         check_window(trial["steady"], trial, failures, missing, timed=name == "A")
+        if name.startswith("B-") and trial["steady"].get("mode", {}).get("consistent") is False:
+            missing.append("Uninterrupted requested preview mode in the post-warm-up window")
         if name == "A":
             check_window(trial["five_minutes"], trial, failures, missing)
         if counts["rtspRetries"] or counts["publishRetries"] or counts["publishOverflows"]:
@@ -305,6 +307,7 @@ def describe_trial(trial):
         ("Repeated SDP parameter sets", counters.get("repeatedConfig")),
         ("RTP timestamp gaps", counters.get("sourceGaps")),
         ("Late decoder releases", counters.get("lateDecode")),
+        ("Program slots skipped during stale input", counters.get("staleSlots")),
         ("Scheduled source decimations", counters.get("scheduledDecimation")),
         ("Extra source callbacks per latch, total", counters.get("decimated")),
         ("Frames dropped by preview", counters.get("previewDropped")),
@@ -344,6 +347,15 @@ def describe_trial(trial):
         lines += describe_window("First five measured minutes", trial["five_minutes"])
     if "steady" in trial:
         lines += describe_window("Full measured interval", trial["steady"])
+    if "first_600" in trial:
+        lines += ["", "### B mode validation", "",
+                  "| Interval (s) | TV swaps | Status samples | Unexpected status | Mode held |",
+                  "|---|---:|---:|---:|---|"]
+        for key in ("first_600", "steady"):
+            mode = trial[key]["mode"]
+            start = mode["from_first_media_s"]
+            lines.append(f"| {start}–{start + mode['seconds']} | {mode['submitted_swaps']} | "
+                         f"{mode['status_samples']} | {mode['unexpected_status']} | {mode['consistent']} |")
     stages = trial.get("steady", {}).get("preview", {}).get("stages", {})
     if stages:
         lines += ["", "### TV worker timing", "",
@@ -438,13 +450,15 @@ def describe_trial(trial):
     return lines
 
 
-def preview_cost(trials):
+def preview_cost(trials, interval="steady"):
     metrics = {}
     for trial in trials:
         if not trial["id"].startswith("B-") or trial.get("elapsed", 0) < trial["seconds"] + trial["warmup"] - .05:
             continue
-        resource = trial["resources"]["steady"]
-        steady = trial.get("steady", {})
+        resource = trial["resources"].get(interval)
+        steady = trial.get(interval, {})
+        if not resource or steady.get("mode", {}).get("consistent") is False:
+            continue
         engine = steady.get("device", {})
         metrics[trial["id"][2:]] = {
             "cpu_pct": resource["cpu_one_core_pct"], "pss_mib": resource["pss_mib"].get("mean"),
@@ -477,8 +491,14 @@ def report(session, trials, *, final):
         status = "PASS"
     output = {**session, "decision": status, "trials": graded, "outstanding": sorted(expected - ids)}
     cost = preview_cost(graded)
+    comparison = "steady"
+    if "preview_increment" not in cost:
+        initial = preview_cost(graded, "first_600")
+        if "preview_increment" in initial:
+            cost, comparison = initial, "first_600"
     if cost:
         output["B_cost"] = cost
+        output["B_cost_window"] = comparison
     lines = [f"# G1 {session['suite']} · {status}", "", f"Profile {session['profile']}, {session['transport']} transport.",
              "", f"Debug APK SHA-256 `{session.get('apk_sha256', 'unknown')}`."]
     if session.get("installed_sha256_verified"):
@@ -489,8 +509,12 @@ def report(session, trials, *, final):
         lines += ["", "Collection stopped. " + session["error"] + "."]
     if expected - ids:
         lines += ["", "Outstanding runs " + ", ".join(sorted(expected - ids)) + "."]
-    if cost:
+    if "preview_increment" in cost:
         lines += ["", "## B · Matched ten-minute comparisons", "",
+                  ("All modes use the first 600 continuous seconds from first media, including startup. "
+                   "The planned post-warm-up comparison was incomplete or changed modes. "
+                   "The original trial decisions and both windows are retained." if comparison == "first_600" else
+                   "All modes use the planned 600 seconds after warm-up."), "",
                   "Preview increment subtracts encode-only from both. Encode increment subtracts preview-only "
                   "from both. CPU is a percentage of one core. Memory is in MiB and latency in milliseconds. "
                   "Power is unknown without a wall meter.", "",
