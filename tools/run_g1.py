@@ -12,7 +12,7 @@ import socket
 import subprocess
 import time
 
-from camera import inspect_tracks
+from camera import inspect_tracks, require_canary
 from canary import exercise, stop_session
 from device import APK, Device, PACKAGE, ROOT, RunError
 from fixture import Clip, Fixture
@@ -64,7 +64,7 @@ def challenge(device, clip, transport="reverse", temporary_firewall=False):
         result = exercise(device, clip, lan=lan)
     result["transport"] = transport
     result["runtime_rules"] = audit
-    result["apk_sha256"] = hashlib.sha256(APK.read_bytes()).hexdigest()
+    result["apk_sha256"] = device.verified_apk()
     result["tested_at"] = datetime.now(timezone.utc).isoformat()
     save(ROOT / ".private/canary.json", result)
     return result
@@ -255,6 +255,8 @@ def collect(device, clip, out, trial, seconds, transport, *, track=None, preview
     options = {"fixture": track is None, "encode": encode, "preview": preview,
                "limit": min(4200, seconds + meta["warmup"] + 55)}
     if track:
+        if device.verified_apk() != require_canary()["apk_sha256"]:
+            raise RunError("The installed G1 APK changed after the canary")
         config = load()
         options.update(source=config["host"], sourcePort=config["port"], path=config["paths"][track["track"]],
                        width=track["width"], height=track["height"], user=config["user"], password=config["password"])
@@ -345,7 +347,9 @@ def run(args):
                 summary["build"] = "Previously built debug APK"
             else:
                 summary.update(build())
-            device.install()
+            if device.install() != summary["apk_sha256"]:
+                raise RunError("G1 APK changed during installation")
+            summary["installed_sha256_verified"] = True
             clip = Clip()
             tracks = {}
             if args.profile == "instar-private":

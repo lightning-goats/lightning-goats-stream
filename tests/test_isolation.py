@@ -14,7 +14,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import camera
 from canary import variants, contains
-from device import Device, RunError
+from device import Device, PACKAGE, RunError
 from fixture import Endpoint
 import lan_rules
 import lan_access
@@ -57,6 +57,26 @@ class IsolationTests(unittest.TestCase):
                     base64.b64encode(sentinel.encode()), sentinel.encode().hex().encode()):
             self.assertTrue(contains(b"before/" + rep + b"/after", patterns))
         self.assertFalse(contains(b"controller ready", patterns))
+
+    def test_installed_package_must_match_local_apk(self):
+        d = Device.__new__(Device)
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "local.apk"
+            path.write_bytes(b"test")
+            expected = hashlib.sha256(path.read_bytes()).hexdigest()
+            valid = "package:/data/app/~~abc-1==/" + PACKAGE + "-Abc_89==/base.apk"
+            with patch("device.APK", path), patch.object(d, "shell") as shell:
+                shell.side_effect = [valid, expected + "  " + valid[8:]]
+                self.assertEqual(d.verified_apk(), expected)
+                shell.side_effect = [valid, "0" * 64]
+                with self.assertRaises(RunError):
+                    d.verified_apk()
+                for invalid in (valid + "\nsecond", valid.replace(PACKAGE, "other.app"), valid + " | false"):
+                    shell.reset_mock()
+                    shell.side_effect = [invalid]
+                    with self.assertRaises(RunError):
+                        d.verified_apk()
+                    shell.assert_called_once_with("pm", "path", PACKAGE)
 
     def test_canary_is_bound_to_apk(self):
         with tempfile.TemporaryDirectory() as root:

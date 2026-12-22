@@ -1,4 +1,5 @@
 """Device-scoped, redacted ADB access for the G1 debug package."""
+import hashlib
 import ipaddress
 import json
 import os
@@ -82,6 +83,19 @@ class Device:
         output = self.adb("install", "-r", "-t", str(APK), timeout=100)
         if b"Success" not in output:
             raise RunError("Shield rejected the G1 APK")
+        return self.verified_apk()
+
+    def verified_apk(self):
+        # Query only this debug package. Android randomizes the private
+        # installation path. Neither it nor the ADB serial belongs in evidence.
+        path = self.shell("pm", "path", PACKAGE)
+        if not re.fullmatch(r"package:/data/app/(?:[A-Za-z0-9_~+=-]+/)?"
+                            + re.escape(PACKAGE) + r"-[A-Za-z0-9_~+=-]+/base\.apk", path):
+            raise RunError("Cannot identify the standalone G1 package")
+        parts = self.shell("sha256sum", path[8:]).split()
+        if not parts or parts[0] != hashlib.sha256(APK.read_bytes()).hexdigest():
+            raise RunError("Installed G1 package differs from the tested APK")
+        return parts[0]
 
     def media_components(self, names):
         pid = self.shell("pidof", PACKAGE)

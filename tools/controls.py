@@ -13,7 +13,7 @@ def press(device, direction):
     # Check active package and deliver the key in a single shell invocation.
     # Never send keys to another activity or capture the contents of its window.
     key = {"center": 23, "right": 22, "left": 21, "back": 4}[direction]
-    device.shell("dumpsys window windows | grep 'mCurrentFocus=' | grep -Fq '" + PACKAGE
+    device.shell("dumpsys window displays | grep 'mCurrentFocus=' | grep -Fq '" + PACKAGE
                  + "/org.lightninggoats.shield.MainActivity' && input keyevent " + str(key))
     time.sleep(.35)
 
