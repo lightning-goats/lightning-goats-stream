@@ -1,0 +1,25 @@
+repositories {
+    google()
+    mavenCentral()
+}
+configurations {
+    tools
+    framework
+    packaging
+    runtime
+}
+dependencies {
+    tools 'org.jetbrains.kotlin:kotlin-compiler-embeddable:2.0.21'
+    tools 'com.android.tools.build:apksig:8.7.3'
+    tools 'com.android.tools:r8:8.7.18'
+    framework 'org.robolectric:android-all:11-robolectric-6757853'
+    packaging 'com.android.tools.build:aapt2:8.7.3-12006047:linux'
+    runtime 'org.jetbrains.kotlin:kotlin-stdlib:2.0.21'
+    runtime 'com.google.zxing:core:3.5.3'
+}
+tasks.register('fetch',Copy) {
+    into layout.projectDirectory.dir('../../.private/build/local')
+    ['tools','framework','packaging','runtime'].each { group ->
+        from(configurations[group]) { into group }
+    }
+}

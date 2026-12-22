@@ -1,0 +1,148 @@
+package org.lightninggoats.shield
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.nio.ByteBuffer
+
+class MediaTest {
+    private val sdp = """
+        v=0
+        m=audio 0 RTP/AVP 97
+        a=rtpmap:97 MPEG4-GENERIC/16000/1
+        a=fmtp:97 mode=AAC-hbr;config=1408;sizeLength=13;indexLength=3;indexDeltaLength=3
+        a=control:sound
+        m=video 0 RTP/AVP 96
+        a=control:picture
+        a=rtpmap:96 H264/90000
+        a=fmtp:96 packetization-mode=1;sprop-parameter-sets=Z0IAHw==,aM4G4g==
+    """.trimIndent()
+
+    private fun packet(seq: Int, stamp: Int, vararg payload: Int, type: Int = 96, marker: Boolean = true): ByteArray =
+        ByteBuffer.allocate(12 + payload.size).apply {
+            put(0x80.toByte())
+            put((type or if (marker) 128 else 0).toByte())
+            putShort(seq.toShort())
+            putInt(stamp)
+            putInt(3)
+            for (n in payload) put(n.toByte())
+        }.array()
+
+    private fun RtpReader.feed(data: ByteArray) = receive(data, data.size)
+
+    @Test fun sdpDescribesSingleSessionWithMonoAac() {
+        val (video, audio) = parseSdp(sdp.replace("\n", "\r\n"))
+        assertTrue(video.video)
+        assertEquals(90000, video.rate)
+        assertEquals("picture", video.control)
+        assertEquals(2, video.config.size)
+        assertArrayEquals(START_CODE + byteArrayOf(0x67, 0x42, 0, 31), video.config.first())
+        assertEquals(1, audio.channels)
+        assertEquals(16000, audio.rate)
+        assertArrayEquals(byteArrayOf(20, 8), audio.config.single())
+    }
+
+    @Test fun noAudioAndUnsupportedAudioAreDifferent() {
+        val picture = "v=0\nm=video" + sdp.substringAfter("m=video")
+        assertEquals(1, parseSdp(picture).size)
+        assertThrows(IllegalArgumentException::class.java) { parseSdp(sdp.replace("MPEG4-GENERIC", "unknown")) }
+        assertThrows(IllegalArgumentException::class.java) { parseSdp(sdp.replace("sizeLength=13", "sizeLength=6")) }
+        val pcma = parseSdp(picture + "\nm=audio 0 RTP/AVP 8\na=control:mic").last()
+        assertEquals("PCMA", pcma.codec)
+        assertEquals(8000, pcma.rate)
+    }
+
+    @Test fun rtpSignedDeltaAcrossWrapAndNewEpoch() {
+        val time = RtpTime(90000)
+        assertEquals(200L, time.time(-3000, 200))
+        assertEquals(33533L, time.time(0, 40000))
+        assertEquals(66866L, time.time(3000, 100000))
+        time.reset(Int.MAX_VALUE - 2999, 90_000L)
+        assertEquals(123333L, time.time(Int.MIN_VALUE, 100000))
+    }
+
+    @Test fun timingDoesNotAccumulateRoundingError() {
+        val timeline = Timeline()
+        assertEquals(3600_000_000_000L, timeline.stamp(108000))
+        for (slot in listOf(1L, 3L, 256L, 107999L, 108000L)) {
+            assertEquals(slot, timeline.slot(timeline.stamp(slot) + 1))
+        }
+        val first = timeline.start()
+        assertEquals(first, timeline.start())
+    }
+
+    @Test fun h264FragmentationSequenceWrapAndRecovery() {
+        val units = mutableListOf<AccessUnit>()
+        val reader = RtpReader(parseSdp(sdp).first(), Timeline(), Stats()) { units += it }
+        reader.feed(packet(65534, 0, 0x41, 0))
+        assertTrue(units.isEmpty())
+        reader.feed(packet(65535, 3000, 0x7c, 0x85, 23, 25, marker = false))
+        reader.feed(packet(0, 3000, 0x7c, 0x45, 70, 72))
+        assertTrue(units.single().key)
+        assertArrayEquals(START_CODE + byteArrayOf(0x65, 23, 25, 70, 72), units.single().bytes)
+        reader.feed(packet(2, 6000, 0x41, 22))
+        assertEquals(1, units.size)
+        reader.feed(packet(3, 9000, 24, 0, 2, 0x67, 4, 0, 2, 0x65, 16))
+        assertArrayEquals(START_CODE + byteArrayOf(0x67, 4) + START_CODE + byteArrayOf(0x65, 16),
+                          units.last().bytes)
+    }
+
+    @Test fun hevcFragmentedIdrAndDonRejection() {
+        val hevc = sdp.replace("H264", "H265").replace("packetization-mode=1", "sprop-max-don-diff=0")
+        assertThrows(IllegalArgumentException::class.java) { parseSdp(hevc.replace("diff=0", "diff=1")) }
+        val units = mutableListOf<AccessUnit>()
+        val reader = RtpReader(parseSdp(hevc).first(), Timeline(), Stats()) { units += it }
+        reader.feed(packet(0, 0, 98, 1, 0x93, 66, marker = false))
+        reader.feed(packet(1, 0, 98, 1, 0x53, 22))
+        assertTrue(units.single().key)
+        assertArrayEquals(START_CODE + byteArrayOf(38, 1, 66, 22), units.single().bytes)
+    }
+
+    @Test fun multiAccessUnitAudioHasSampleDerivedTimestamps() {
+        val units = mutableListOf<AccessUnit>()
+        val reader = RtpReader(parseSdp(sdp).last(), Timeline(), Stats()) { units += it }
+        reader.time.reset(0, 0L)
+        reader.feed(packet(4, 0, 0, 32, 0, 16, 0, 24, 10, 11, 12, 13, 14, type = 97))
+        assertEquals(listOf(0L, 64000L), units.map { it.ptsUs })
+        assertArrayEquals(byteArrayOf(12, 13, 14), units.last().bytes)
+        assertThrows(IllegalArgumentException::class.java) {
+            reader.feed(packet(5, 2048, 0, 16, 0, 50, 4, type = 97))
+        }
+    }
+
+    @Test fun annexBAndLengthPrefixedAvcRetainNalBoundaries() {
+        val annexB = START_CODE + byteArrayOf(0x67, 1, 0, 0, 3, 1, 0, 0, 1, 0x68, 2)
+        val length = byteArrayOf(0, 0, 0, 6, 0x67, 1, 0, 0, 3, 1, 0, 0, 0, 2, 0x68, 2)
+        assertEquals(nalUnits(annexB).map { it.toList() }, nalUnits(length).map { it.toList() })
+        assertEquals(2, nalUnits(length).size)
+        assertThrows(IllegalArgumentException::class.java) { nalUnits(byteArrayOf(0, 0, 0, 50, 7)) }
+    }
+
+    @Test fun privatePreviewAndBoundedPublishingOnly() {
+        val idle = LabConfig(JSONObject())
+        assertTrue(idle.preview)
+        assertFalse(idle.encode)
+        assertFalse(idle.publish)
+        val request = JSONObject().put("encode", true).put("sinkPort", 21935)
+            .put("route", "poc-" + "a".repeat(24))
+        assertTrue(LabConfig(request).publish)
+        for (port in listOf(443, 1935, 8089, 21936)) {
+            assertThrows(IllegalArgumentException::class.java) { LabConfig(request.put("sinkPort", port)) }
+        }
+        request.put("sinkPort", 21935)
+        assertThrows(IllegalArgumentException::class.java) { LabConfig(request.put("route", "live")) }
+        assertThrows(IllegalArgumentException::class.java) { LabConfig(JSONObject().put("limit", 4201)) }
+    }
+
+    @Test fun noPublicNamesAddressesOrCredentialBearingPaths() {
+        for (target in listOf("example.org", "203.0.113.40", "8.8.8.8", "localhost", "::1", "10.1.1.999",
+                            "127.0.0.1", "169.254.1.1", "10.0.00.1")) {
+            assertThrows(IllegalArgumentException::class.java) { privateIp(target, false) }
+        }
+        for (target in listOf("10.0.0.10", "172.16.2.5", "192.168.0.2"))
+            assertEquals(target, privateIp(target, false).hostAddress)
+        val camera = JSONObject().put("fixture", false).put("source", "192.168.20.2")
+        for (path in listOf("/stream?secret", "/user:pw@host", "rtsp://user@host", "/a//x", "/a\r\nb"))
+            assertThrows(IllegalArgumentException::class.java) { LabConfig(camera.put("path", path)) }
+    }
+}

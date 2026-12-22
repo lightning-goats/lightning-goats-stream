@@ -1,0 +1,225 @@
+package org.lightninggoats.shield
+
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.os.Bundle
+import android.view.Surface
+import java.io.Closeable
+import java.io.File
+import java.nio.ByteBuffer
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.LockSupport
+
+internal fun waitFor(deadlineNs: Long, running: AtomicBoolean) {
+    while (running.get()) {
+        val remaining = deadlineNs - System.nanoTime()
+        if (remaining <= 0 || Thread.interrupted()) return
+        LockSupport.parkNanos(minOf(remaining, 25_000_000L))
+    }
+}
+
+private fun hardwareCodec(format: MediaFormat, output: Surface?, encode: Boolean, stats: Stats): MediaCodec {
+    val mime = format.getString(MediaFormat.KEY_MIME)!!
+    val width = format.getInteger(MediaFormat.KEY_WIDTH)
+    val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+    val name = if (encode) "Encoder" else "Decoder"
+    stats.put("requested$name", Capabilities.format(format))
+    val choices = Capabilities.hardware(mime, encode, width, height)
+    for (candidate in choices) {
+        val codec = runCatching { MediaCodec.createByCodecName(candidate.name) }.getOrNull() ?: continue
+        try {
+            codec.configure(format, output, null, if (encode) MediaCodec.CONFIGURE_FLAG_ENCODE else 0)
+            stats.put("selected$name", Capabilities.flags(codec.codecInfo))
+            stats.increment("configured$name")
+            return codec
+        } catch (e: Exception) {
+            stats.put("configureError$name", candidate.name + "/" + (e as? MediaCodec.CodecException)?.diagnosticInfo)
+            codec.release()
+        }
+    }
+    error("No hardware $name")
+}
+
+internal class VideoDecoder(
+    track: InputTrack, config: LabConfig, output: Surface, private val timeline: Timeline,
+    private val stats: Stats, private val fail: (String, Throwable) -> Unit
+) : Closeable {
+    private val active = AtomicBoolean(true)
+    private val frames = ArrayBlockingQueue<AccessUnit>(24)
+    private val codec: MediaCodec
+    private val feed = Thread({ guarded("videoInput", ::queue) }, "G1-VideoIn")
+    private val drain = Thread({ guarded("videoOutput", ::decode) }, "G1-VideoOut")
+
+    init {
+        val format = MediaFormat.createVideoFormat(if (track.hevc) HEVC else AVC, config.width, config.height)
+        if (track.hevc && track.config.isNotEmpty()) {
+            format.setByteBuffer("csd-0", ByteBuffer.wrap(track.config.reduce { a, b -> a + b }))
+        } else track.config.forEachIndexed { i, bytes -> format.setByteBuffer("csd-$i", ByteBuffer.wrap(bytes)) }
+        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
+        codec = hardwareCodec(format, output, false, stats)
+        try {
+            codec.start()
+            feed.start()
+            drain.start()
+        } catch (error: Exception) {
+            codec.release()
+            throw error
+        }
+    }
+
+    fun input(unit: AccessUnit) {
+        if (!frames.offer(unit)) {
+            stats.increment("decoderOverflow")
+            error("Video queue full")
+        }
+        stats.put("videoQueue", frames.size)
+    }
+
+    private fun guarded(stage: String, action: () -> Unit) {
+        try {
+            action()
+        } catch (e: Exception) {
+            if (active.get()) fail(stage, e)
+        }
+    }
+
+    private fun queue() {
+        while (active.get()) {
+            val unit = frames.poll(100, TimeUnit.MILLISECONDS) ?: continue
+            while (active.get()) {
+                val index = codec.dequeueInputBuffer(10000)
+                if (index < 0) continue
+                codec.getInputBuffer(index)!!.apply { clear(); put(unit.bytes) }
+                codec.queueInputBuffer(index, 0, unit.bytes.size, unit.ptsUs, 0)
+                break
+            }
+        }
+    }
+
+    private fun decode() {
+        val info = MediaCodec.BufferInfo()
+        while (active.get()) {
+            val index = codec.dequeueOutputBuffer(info, 10000)
+            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                stats.put("decoded", Capabilities.format(codec.outputFormat))
+            } else if (index >= 0) {
+                val target = timeline.originNs + info.presentationTimeUs * 1000 - 17_000_000L
+                waitFor(target, active)
+                if (System.nanoTime() > target + 20_000_000L) stats.increment("lateDecode")
+                codec.releaseOutputBuffer(index, active.get())
+                stats.increment("decodedFrames")
+            }
+        }
+    }
+
+    override fun close() {
+        active.set(false)
+        feed.interrupt()
+        drain.interrupt()
+        feed.join(1200)
+        drain.join(1200)
+        runCatching { codec.stop() }
+        codec.release()
+        frames.clear()
+    }
+}
+
+internal class VideoEncoder(
+    private val stats: Stats, private val publisher: Publisher?, private val local: File?,
+    private val fail: (String, Throwable) -> Unit
+) : Closeable {
+    private val codec: MediaCodec
+    val input: Surface
+    private val running = AtomicBoolean(true)
+    private val worker = Thread(::drain, "G1-AVC")
+
+    init {
+        val format = MediaFormat.createVideoFormat(AVC, WIDTH, HEIGHT).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, SURFACE)
+            setInteger(MediaFormat.KEY_BIT_RATE, 3_000_000)
+            setInteger(MediaFormat.KEY_BITRATE_MODE, CBR)
+            setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+            setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+        }
+        codec = hardwareCodec(format, null, true, stats)
+        try {
+            input = codec.createInputSurface()
+            codec.start()
+            worker.start()
+        } catch (e: Exception) {
+            codec.release()
+            throw e
+        }
+    }
+
+    fun sync() {
+        runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+    }
+
+    private fun drain() {
+        var mux: MediaMuxer? = null
+        var track = -1
+        val info = MediaCodec.BufferInfo()
+        try {
+            if (local != null) mux = MediaMuxer(local.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            while (running.get()) {
+                val index = codec.dequeueOutputBuffer(info, 10000)
+                if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val format = codec.outputFormat
+                    stats.put("encoded", Capabilities.format(format))
+                    publisher?.format(true, format)
+                    if (mux != null) {
+                        track = mux.addTrack(format)
+                        mux.start()
+                    }
+                } else if (index >= 0) {
+                    val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                    val sample = try {
+                        if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                            val buffer = codec.getOutputBuffer(index)!!
+                            buffer.position(info.offset)
+                            buffer.limit(info.offset + info.size)
+                            Packet(true, buffer.copyBytes(), info.presentationTimeUs,
+                                info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
+                        } else null
+                    } finally {
+                        codec.releaseOutputBuffer(index, false)
+                    }
+                    if (sample != null) {
+                        stats.event("e,${sample.ptsUs},${System.nanoTime()},${sample.bytes.size}")
+                        stats.increment("encodedFrames")
+                        publisher?.offer(sample)
+                        if (mux != null) {
+                            info.offset = 0
+                            mux.writeSampleData(track, ByteBuffer.wrap(sample.bytes), info)
+                        }
+                    }
+                    if (eos) break
+                }
+            }
+        } catch (e: Exception) {
+            if (running.get()) fail("encoderDrain", e)
+        } finally {
+            if (track >= 0) runCatching { mux?.stop() }
+            mux?.release()
+        }
+    }
+
+    override fun close() {
+        runCatching { codec.signalEndOfInputStream() }
+        worker.join(1500)
+        running.set(false)
+        worker.join(250)
+        runCatching { codec.stop() }
+        codec.release()
+        input.release()
+    }
+}

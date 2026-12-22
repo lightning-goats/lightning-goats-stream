@@ -1,0 +1,217 @@
+package org.lightninggoats.shield
+
+import android.opengl.EGL14.*
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
+import android.opengl.GLES30.*
+import android.view.Surface
+import java.io.Closeable
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+internal class EglOwner : Closeable {
+    val display: EGLDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY)
+    val config: EGLConfig
+    val context: EGLContext
+    val pbuffer: EGLSurface
+
+    init {
+        check(eglInitialize(display, IntArray(1), 0, IntArray(1), 0))
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val count = IntArray(1)
+        val attrs = intArrayOf(EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+            EGL_RENDERABLE_TYPE, 0x40, EGL_SURFACE_TYPE, EGL_WINDOW_BIT or EGL_PBUFFER_BIT,
+            0x3142, 1, EGL_NONE)
+        check(eglChooseConfig(display, attrs, 0, configs, 0, 1, count, 0) && count[0] > 0)
+        config = configs[0]!!
+        context = createContext(EGL_NO_CONTEXT)
+        pbuffer = eglCreatePbufferSurface(display, config,
+            intArrayOf(EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE), 0)
+        check(eglMakeCurrent(display, pbuffer, pbuffer, context))
+    }
+
+    fun createContext(share: EGLContext): EGLContext {
+        val result = eglCreateContext(display, config, share,
+            intArrayOf(EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE), 0)
+        check(result != EGL_NO_CONTEXT)
+        return result
+    }
+
+    fun window(surface: Surface): EGLSurface =
+        eglCreateWindowSurface(display, config, surface, intArrayOf(EGL_NONE), 0)
+
+    fun current(target: EGLSurface) {
+        check(eglMakeCurrent(display, target, target, context))
+    }
+
+    fun clear() {
+        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)
+    }
+
+    override fun close() {
+        clear()
+        eglDestroySurface(display, pbuffer)
+        eglDestroyContext(display, context)
+        eglReleaseThread()
+        eglTerminate(display)
+    }
+}
+
+internal class ProgramFrame {
+    val texture = texture(GL_TEXTURE_2D, true)
+    val framebuffer: Int
+    var slot = 0L
+    var ready = 0L
+    var consumed = 0L
+
+    init {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, WIDTH, HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, null)
+        val names = IntArray(1)
+        glGenFramebuffers(1, names, 0)
+        framebuffer = names[0]
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer)
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0)
+        check(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+    }
+
+    fun begin() {
+        if (consumed != 0L) {
+            glWaitSync(consumed, 0, GL_TIMEOUT_IGNORED)
+            glDeleteSync(consumed)
+            consumed = 0L
+        }
+        if (ready != 0L) {
+            glDeleteSync(ready)
+            ready = 0L
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer)
+    }
+}
+
+/** A slow window swap can hold one texture. Only the newest queued frame survives. */
+internal class Preview(
+    private val egl: EglOwner, private val surface: AtomicReference<Surface?>, private val stats: Stats
+) : Closeable {
+    private val free = ArrayBlockingQueue<ProgramFrame>(3)
+    private val latest = ArrayBlockingQueue<ProgramFrame>(1)
+    private val active = AtomicBoolean(true)
+    @Volatile var delayMs = 0L
+    private val worker = Thread(::displayLoop, "G1-Preview")
+
+    init {
+        repeat(3) { free.add(ProgramFrame()) }
+        worker.start()
+    }
+
+    fun acquire(): ProgramFrame = checkNotNull(free.poll())
+
+    fun submit(frame: ProgramFrame, slot: Long) {
+        if (surface.get() == null || !active.get()) {
+            free.add(frame)
+            return
+        }
+        frame.slot = slot
+        frame.ready = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+        glFlush()
+        latest.poll()?.let {
+            stats.increment("previewDropped")
+            free.add(it)
+        }
+        latest.add(frame)
+    }
+
+    private fun displayLoop() {
+        val display = egl.display
+        var window = EGL_NO_SURFACE
+        var context = EGL_NO_CONTEXT
+        var attached: Surface? = null
+        var blit: Quad? = null
+        val width = IntArray(1)
+        val height = IntArray(1)
+        val presentation = Presentation(stats)
+        try {
+            context = egl.createContext(egl.context)
+            while (active.get()) {
+                val wanted = surface.get()?.takeIf { it.isValid }
+                if (attached !== wanted) {
+                    presentation.detach()
+                    egl.clear()
+                    if (window != EGL_NO_SURFACE) eglDestroySurface(display, window)
+                    window = EGL_NO_SURFACE
+                    attached = null
+                    if (wanted != null) {
+                        window = runCatching { egl.window(wanted) }.getOrDefault(EGL_NO_SURFACE)
+                        if (window != EGL_NO_SURFACE && eglMakeCurrent(display, window, window, context)) {
+                            attached = wanted
+                            presentation.attach()
+                            if (blit == null) blit = Quad()
+                            eglQuerySurface(display, window, EGL_WIDTH, width, 0)
+                            eglQuerySurface(display, window, EGL_HEIGHT, height, 0)
+                            stats.put("previewWidth", width[0])
+                            stats.put("previewHeight", height[0])
+                            stats.increment("attachments")
+                        } else {
+                            if (window != EGL_NO_SURFACE) eglDestroySurface(display, window)
+                            window = EGL_NO_SURFACE
+                            stats.increment("previewSurfaceErrors")
+                        }
+                    }
+                }
+                val frame = latest.poll(40, TimeUnit.MILLISECONDS) ?: continue
+                try {
+                    if (attached == null || !attached.isValid || attached !== surface.get()) continue
+                    glWaitSync(frame.ready, 0, GL_TIMEOUT_IGNORED)
+                    glDeleteSync(frame.ready)
+                    frame.ready = 0L
+                    val w = minOf(width[0], height[0] * 16 / 9)
+                    val h = minOf(height[0], width[0] * 9 / 16)
+                    glClear(GL_COLOR_BUFFER_BIT)
+                    glViewport((width[0] - w) / 2, (height[0] - h) / 2, w, h)
+                    blit!!.draw(frame.texture)
+                    frame.consumed = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+                    glFlush()
+                    if (delayMs > 0) Thread.sleep(delayMs)
+                    val frameId = presentation.beforeSwap()
+                    val before = System.nanoTime()
+                    EGLExt.eglPresentationTimeANDROID(display, window, before)
+                    if (eglSwapBuffers(display, window)) {
+                        stats.increment("swaps")
+                        stats.event("p,${frame.slot},$before,${System.nanoTime()}")
+                        presentation.record(frame.slot, frameId)
+                    } else {
+                        stats.increment("previewSwapErrors")
+                        presentation.detach()
+                        egl.clear()
+                        eglDestroySurface(display, window)
+                        attached = null
+                        window = EGL_NO_SURFACE
+                    }
+                } finally {
+                    free.add(frame)
+                }
+            }
+        } catch (e: Exception) {
+            if (active.get()) stats.put("previewError", e.javaClass.simpleName)
+        } finally {
+            active.set(false)
+            presentation.detach()
+            egl.clear()
+            if (window != EGL_NO_SURFACE) eglDestroySurface(display, window)
+            if (context != EGL_NO_CONTEXT) eglDestroyContext(display, context)
+            eglReleaseThread()
+        }
+    }
+
+    override fun close() {
+        active.set(false)
+        worker.interrupt()
+        worker.join(2500)
+        if (worker.isAlive) stats.put("previewShutdownStalled", true)
+    }
+}

@@ -1,0 +1,217 @@
+package org.lightninggoats.shield
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES
+import android.opengl.GLES30.*
+import android.opengl.GLUtils
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+internal fun texture(target: Int, linear: Boolean = false): Int {
+    val names = IntArray(1)
+    glGenTextures(1, names, 0)
+    glBindTexture(target, names[0])
+    val filter = if (linear) GL_LINEAR else GL_NEAREST
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, filter)
+    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, filter)
+    glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+    glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+    return names[0]
+}
+
+private fun shader(type: Int, text: String): Int {
+    val id = glCreateShader(type)
+    glShaderSource(id, text)
+    glCompileShader(id)
+    val status = IntArray(1)
+    glGetShaderiv(id, GL_COMPILE_STATUS, status, 0)
+    check(status[0] == GL_TRUE) { glGetShaderInfoLog(id) }
+    return id
+}
+
+internal class Quad(fragment: String = BLIT) {
+    val program = glCreateProgram()
+    private val position: Int
+    private val uv: Int
+    private val image: Int
+    private val vertices = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+        put(floatArrayOf(-1f,-1f,0f,0f, 1f,-1f,1f,0f, -1f,1f,0f,1f, 1f,1f,1f,1f))
+        position(0)
+    }
+
+    init {
+        val vs = shader(GL_VERTEX_SHADER, VERTEX)
+        val fs = shader(GL_FRAGMENT_SHADER, fragment)
+        glAttachShader(program, vs)
+        glAttachShader(program, fs)
+        glLinkProgram(program)
+        glDeleteShader(vs)
+        glDeleteShader(fs)
+        val status = IntArray(1)
+        glGetProgramiv(program, GL_LINK_STATUS, status, 0)
+        check(status[0] == GL_TRUE) { glGetProgramInfoLog(program) }
+        position = glGetAttribLocation(program, "position")
+        uv = glGetAttribLocation(program, "uv")
+        image = uniform("image")
+    }
+
+    fun uniform(name: String) = glGetUniformLocation(program, name)
+
+    fun draw(id: Int, target: Int = GL_TEXTURE_2D) {
+        glUseProgram(program)
+        glActiveTexture(GL_TEXTURE0)
+        glBindTexture(target, id)
+        glUniform1i(image, 0)
+        vertices.position(0)
+        glVertexAttribPointer(position, 2, GL_FLOAT, false, 16, vertices)
+        glEnableVertexAttribArray(position)
+        vertices.position(2)
+        glVertexAttribPointer(uv, 2, GL_FLOAT, false, 16, vertices)
+        glEnableVertexAttribArray(uv)
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    companion object {
+        private const val VERTEX = """
+            attribute vec2 position;
+            attribute vec2 uv;
+            varying vec2 v;
+            void main() {
+                gl_Position = vec4(position, 0., 1.);
+                v = uv;
+            }"""
+        private const val BLIT = """
+            precision highp float;
+            varying vec2 v;
+            uniform sampler2D image;
+            void main() { gl_FragColor = texture2D(image, v); }"""
+    }
+}
+
+private fun qrTexture(text: String): Int {
+    val bits = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 290, 290)
+    val data = ByteBuffer.allocateDirect(290 * 290)
+    for (y in 0 until 290) for (x in 0 until 290) {
+        data.put(if (bits[x, y]) 0.toByte() else 255.toByte())
+    }
+    data.flip()
+    val id = texture(GL_TEXTURE_2D)
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, 290, 290, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, data)
+    return id
+}
+
+/** One static glyph atlas. Program motion and numeric text are composed in GLES. */
+private fun atlasTexture(): Int {
+    val bitmap = Bitmap.createBitmap(512, 256, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 35f
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
+    "0123456789:".forEachIndexed { n, character ->
+        canvas.drawText(character.toString(), 5f + n * 32, 38f, paint)
+    }
+    canvas.drawText("PRIVATE TEST", 12f, 102f, paint)
+    canvas.drawText("FEED DEMO", 12f, 166f, paint)
+    canvas.drawText("GOAT CAM", 12f, 230f, paint)
+    val texture = texture(GL_TEXTURE_2D)
+    GLUtils.texImage2D(GL_TEXTURE_2D, 0, bitmap, 0)
+    bitmap.recycle()
+    return texture
+}
+
+internal class Scene {
+    private val quad = Quad(COMPOSITE)
+    private val transform = quad.uniform("transform")
+    private val counter = quad.uniform("slot")
+    private val time = quad.uniform("seconds")
+    private val aspect = quad.uniform("scale")
+    private val qr = quad.uniform("qr")
+    private val atlas = quad.uniform("atlas")
+    private val codes = intArrayOf(qrTexture("SHIELD-G1-A"), qrTexture("SHIELD-G1-B"))
+    private val glyphs = atlasTexture()
+
+    fun draw(source: Int, matrix: FloatArray, slot: Long, ratio: Float) {
+        glViewport(0, 0, WIDTH, HEIGHT)
+        glUseProgram(quad.program)
+        glUniformMatrix4fv(transform, 1, false, matrix, 0)
+        glUniform1f(counter, (slot % 1048576).toFloat())
+        glUniform1f(time, ((System.currentTimeMillis() / 1000) % 86400).toFloat())
+        glUniform2f(aspect, minOf(1f, ratio), minOf(1f, 1f / ratio))
+        glActiveTexture(GL_TEXTURE1)
+        glBindTexture(GL_TEXTURE_2D, codes[((slot / 150) % 2).toInt()])
+        glUniform1i(qr, 1)
+        glActiveTexture(GL_TEXTURE2)
+        glBindTexture(GL_TEXTURE_2D, glyphs)
+        glUniform1i(atlas, 2)
+        quad.draw(source, GL_TEXTURE_EXTERNAL_OES)
+    }
+
+    companion object {
+        private const val COMPOSITE = """#extension GL_OES_EGL_image_external : require
+            precision highp float;
+            varying vec2 v;
+            uniform samplerExternalOES image;
+            uniform sampler2D qr;
+            uniform sampler2D atlas;
+            uniform mat4 transform;
+            uniform float slot;
+            uniform float seconds;
+            uniform vec2 scale;
+            const vec3 ink = vec3(.02, .085, .09);
+            const vec3 gold = vec3(1., .71, .13);
+            float glyph(vec2 p) { return texture2D(atlas, p / vec2(512., 256.)).a; }
+            float digit(vec2 p, float number) {
+                return glyph(vec2(mod(p.x, 32.) + 32. * number, p.y));
+            }
+            void main() {
+                vec2 st = (v - .5) / scale + .5;
+                vec3 c = texture2D(image, (transform * vec4(st, 0., 1.)).xy).rgb;
+                if (min(st.x, st.y) < 0. || max(st.x, st.y) > 1.) c = vec3(0.);
+                vec2 p = vec2(v.x, 1. - v.y) * vec2(1920., 1080.);
+                float phase = mod(slot, 150.);
+                if (p.y < 52. && p.x < 720.) {
+                    float bit = floor(p.x / 36.);
+                    c = vec3(mod(floor(slot / exp2(bit)), 2.));
+                }
+                if (p.y > 1048.) c = p.x < 1920. * phase / 150. ? gold : ink;
+                if (p.y >= 690. && p.y < 980. && p.x >= 1560. && p.x < 1850.) {
+                    c = texture2D(qr, (p - vec2(1560.,690.)) / 290.).rgb;
+                }
+                if (distance(p, vec2(120. + mod(slot, 180.) * 7., 585.)) < 24.) c = gold;
+                vec2 label = p - vec2(96., 940.);
+                if (label.y >= 0. && label.y < 52. && label.x >= 0. && label.x < 790.) {
+                    float mask = 0.;
+                    if (label.x < 280.) mask = glyph(label + vec2(0., 64.));
+                    else if (label.x < 504.) {
+                        vec2 pos = label - vec2(280., 0.);
+                        float place = 6. - floor(pos.x / 32.);
+                        mask = digit(pos, mod(floor(slot / pow(10., place)), 10.));
+                    } else if (label.x >= 528. && label.x < 784.) {
+                        vec2 pos = label - vec2(528., 0.);
+                        float i = floor(pos.x / 32.);
+                        float n = i < 2. ? floor(seconds / 3600.) :
+                            (i < 5. ? mod(floor(seconds / 60.), 60.) : mod(seconds, 60.));
+                        float d = mod(i, 3.);
+                        mask = digit(pos, d == 2. ? 10. : (d == 0. ? floor(n / 10.) : mod(n, 10.)));
+                    }
+                    c = mix(ink, label.x < 280. ? gold : vec3(1.), mask);
+                }
+                vec2 feed = p - vec2(780. + 3. * min(phase, 60.), 80.);
+                if (feed.x >= 0. && feed.x < 260. && feed.y >= 0. && feed.y < 60.) {
+                    float row = phase < 60. ? 128. : 192.;
+                    c = mix(phase < 60. ? vec3(.0,.54,.28) : ink,
+                            vec3(1.), glyph(feed + vec2(0.,row)));
+                }
+                gl_FragColor = vec4(c, 1.);
+            }"""
+    }
+}

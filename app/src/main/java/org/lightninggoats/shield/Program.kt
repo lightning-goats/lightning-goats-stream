@@ -1,0 +1,227 @@
+package org.lightninggoats.shield
+
+import android.graphics.SurfaceTexture
+import android.media.MediaCodec
+import android.opengl.EGL14.*
+import android.opengl.EGLExt
+import android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES
+import android.opengl.GLES30.*
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Surface
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
+
+internal class Program(
+    private val config: LabConfig, private val directory: File, private val completed: (Program) -> Unit
+) {
+    val stats = Stats()
+    val muted = AtomicBoolean(true)
+    private val running = AtomicBoolean(true)
+    private val surface = AtomicReference<Surface?>()
+    private val timeline = Timeline()
+    private val callbacks = AtomicInteger()
+    private val started = System.nanoTime()
+    private var encoder: VideoEncoder? = null
+    private var publisher: Publisher? = null
+    @Volatile private var preview: Preview? = null
+    @Volatile private var source: Rtsp? = null
+    @Volatile private var stage = "startup"
+    @Volatile private var receiving = false
+    private val owner = Thread(::run, "G1-GL")
+    private val failed = AtomicBoolean()
+
+    fun attach(value: Surface?) = surface.set(value)
+    fun slow(milliseconds: Long) { preview?.delayMs = milliseconds.coerceIn(0, 600) }
+    fun start() = owner.start()
+    fun stop() {
+        running.set(false)
+        source?.close()
+        LockSupport.unpark(owner)
+    }
+
+    private fun fail(where: String, error: Throwable) {
+        if (!running.get() || !failed.compareAndSet(false, true)) return
+        stats.put("error", where + "/" + error.javaClass.simpleName)
+        if (error is MediaCodec.CodecException) stats.put("codecDiagnostic", error.diagnosticInfo)
+        val location = error.stackTrace.firstOrNull { it.className.startsWith("org.lightninggoats.shield.") }
+        if (location != null) stats.put("location", "${location.fileName}:${location.lineNumber}")
+        stop()
+    }
+
+    private fun receive(output: Surface) {
+        var attempts = 0
+        var initial = true
+        while (running.get()) {
+            var decoder: VideoDecoder? = null
+            var audio: Audio? = null
+            var opened = false
+            val session = Rtsp(config, timeline, stats, { tracks ->
+                stage = "decoder"
+                decoder = VideoDecoder(tracks.first(), config, output, timeline, stats, ::fail)
+                val sound = tracks.getOrNull(1)
+                if (sound != null) {
+                    audio = Audio(sound, publisher, stats, muted, ::fail).also { it.start() }
+                }
+                if (initial) {
+                    publisher?.start(sound != null)
+                    initial = false
+                } else {
+                    publisher?.reset()
+                    encoder?.sync()
+                }
+                opened = true
+                stage = "input"
+            }, { track, packet ->
+                if (track.video) {
+                    decoder!!.input(packet)
+                    receiving = true
+                    attempts = 0
+                } else audio?.input(packet)
+            })
+            source = session
+            try {
+                if (running.get()) session.play()
+            } catch (e: Exception) {
+                if (!running.get()) break
+                stats.put("rtspError", e.javaClass.simpleName)
+                if (e is Rtsp.AccessDenied || e is MediaCodec.CodecException ||
+                    (!opened && stage == "decoder") || ++attempts >= 6) {
+                    fail(if (opened) "rtspInput" else stage, e)
+                } else stats.increment("rtspRetries")
+            } finally {
+                receiving = false
+                session.close()
+                decoder?.close()
+                audio?.close()
+            }
+            if (running.get()) LockSupport.parkNanos(minOf(4_000_000_000L, 400_000_000L shl attempts))
+        }
+    }
+
+    private fun run() {
+        var egl: EglOwner? = null
+        var inputSurface: Surface? = null
+        var sourceTexture: SurfaceTexture? = null
+        var encoded = EGL_NO_SURFACE
+        var network: Thread? = null
+        val callbackThread = HandlerThread("G1-Frames").apply { start() }
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
+            stage = "egl"
+            egl = EglOwner()
+            stats.put("gles", glGetString(GL_VERSION))
+            stats.put("renderer", glGetString(GL_RENDERER))
+            stats.put("extensions", eglQueryString(egl.display, EGL_EXTENSIONS))
+            stage = "scene"
+            val image = texture(GL_TEXTURE_EXTERNAL_OES, true)
+            val scene = Scene()
+            val blit = Quad()
+            check(glGetError() == GL_NO_ERROR)
+            val tv = Preview(egl, surface, stats)
+            preview = tv
+            sourceTexture = SurfaceTexture(image).apply {
+                setDefaultBufferSize(config.width, config.height)
+                setOnFrameAvailableListener({ callbacks.incrementAndGet() }, Handler(callbackThread.looper))
+            }
+            val output = Surface(sourceTexture)
+            inputSurface = output
+            if (config.publish) publisher = Publisher(config, stats) { encoder?.sync() }
+            if (config.encode) {
+                stage = "encoder"
+                val file = if (config.localMux) File(directory, "smoke.mp4") else null
+                val codec = VideoEncoder(stats, publisher, file, ::fail)
+                encoder = codec
+                encoded = egl.window(codec.input)
+                check(encoded != EGL_NO_SURFACE)
+                // The FBO is independent of EGL's default framebuffer. Keep the encoder
+                // surface current for the entire run, including TV detach/reattach.
+                egl.current(encoded)
+            }
+            stage = "rtsp"
+            network = Thread({
+                try { receive(output) } catch (e: Exception) { fail("receiver", e) }
+            }, "G1-RTSP").apply { start() }
+            val matrix = FloatArray(16)
+            val aspect = config.width.toFloat() * HEIGHT / (config.height * WIDTH)
+            var lastSlot = -1L
+            var lastImage = 0L
+            var previousStamp = Long.MIN_VALUE
+            val deadline = started + config.maxSeconds * 1_000_000_000L
+            while (running.get() && System.nanoTime() < deadline) {
+                if (callbacks.get() == 0 && lastImage == 0L) {
+                    if (System.nanoTime() - started > 22_000_000_000L) error("No first image")
+                    LockSupport.parkNanos(1_000_000)
+                    continue
+                }
+                val epoch = timeline.originNs
+                if (lastSlot == -1L) stats.put("originNs", epoch)
+                waitFor(epoch + timeline.stamp(lastSlot + 1), running)
+                if (!running.get()) break
+                val wake = System.nanoTime()
+                val count = callbacks.getAndSet(0)
+                if (count > 0) {
+                    sourceTexture.updateTexImage()
+                    sourceTexture.getTransformMatrix(matrix)
+                    lastImage = System.nanoTime()
+                    if (count > 1) stats.increment("decimated", (count - 1).toLong())
+                    stats.increment("latched")
+                }
+                // A texture latch can take longer than a slot. Never stamp the newly
+                // acquired image with the deadline from before the latch.
+                val start = System.nanoTime()
+                val slot = maxOf(lastSlot + 1, timeline.slot(start - epoch))
+                if (lastSlot >= 0 && slot > lastSlot + 1) stats.increment("missed", slot - lastSlot - 1)
+                lastSlot = slot
+                if (start - wake > 16_000_000L) stats.event("l,$slot,$wake,$start")
+                if (!receiving || start - lastImage > 500_000_000L) {
+                    stats.increment("staleSlots")
+                    if (start - lastImage > 10_000_000_000L) error("Input stalled")
+                    continue
+                }
+                val stamp = sourceTexture.timestamp
+                if (previousStamp == stamp) stats.increment("repeats")
+                previousStamp = stamp
+                val frame = tv.acquire()
+                frame.begin()
+                scene.draw(image, matrix, slot, aspect)
+                glBindFramebuffer(GL_FRAMEBUFFER, 0)
+                if (encoded != EGL_NO_SURFACE) {
+                    glViewport(0, 0, WIDTH, HEIGHT)
+                    blit.draw(frame.texture)
+                    check(EGLExt.eglPresentationTimeANDROID(egl.display, encoded, timeline.stamp(slot)))
+                    check(eglSwapBuffers(egl.display, encoded))
+                }
+                tv.submit(frame, slot)
+                stats.increment("rendered")
+                stats.event("r,$slot,$stamp,$wake,${System.nanoTime()}")
+                if (slot % 150 == 0L) {
+                    stats.put("originNs", epoch)
+                    check(glGetError() == GL_NO_ERROR)
+                }
+            }
+        } catch (e: Exception) {
+            fail(if (stage == "input") "render" else stage, e)
+        } finally {
+            stop()
+            network?.let { LockSupport.unpark(it); it.join(4500) }
+            if (network?.isAlive == true) stats.put("inputShutdownStalled", true)
+            preview?.close()
+            inputSurface?.release()
+            sourceTexture?.release()
+            callbackThread.quitSafely()
+            if (egl != null) {
+                egl.clear()
+                if (encoded != EGL_NO_SURFACE) eglDestroySurface(egl.display, encoded)
+                egl.close()
+            }
+            encoder?.close()
+            publisher?.close()
+            stats.put("stopped", true)
+            completed(this)
+        }
+    }
+}
