@@ -66,7 +66,8 @@ def main():
     run = sub.add_parser("run")
     run.add_argument("--profile", choices=("fixture", "instar-private"), required=True)
     run.add_argument("--suite", choices=("smoke", "baseline", "encode-only", "faults", "camera-smoke", "qualification"), required=True)
-    run.add_argument("--transport", choices=("lan", "reverse"), default="lan")
+    run.add_argument("--transport", choices=("lan", "reverse", "fedora-connect"), default="lan",
+                     help="Normal LAN, diagnostic ADB reverse, or a private Fedora-initiated LAN diagnostic")
     run.add_argument("--temporary-firewall", action="store_true",
                      help="Authorize temporary Shield-only firewalld rules for the duration of each LAN trial")
     run.add_argument("--installed", action="store_true", help="Reinstall the most recent local debug APK")

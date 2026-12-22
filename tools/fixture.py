@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 
 from device import ROOT, RunError
+from paired_lan import PairedOpen
 
 CACHE = ROOT / ".private/fixture-v1.mp4"
 PERIOD = 512 / 30  # exactly 735 AAC access units at 44100 Hz
@@ -75,7 +76,7 @@ def generate(path=CACHE, *, bad=False, program=False, hevc=False):
 
 class Endpoint:
     """Allow a single active TCP connection from a known peer. No wildcard listeners."""
-    def __init__(self, bind, peer, port=0):
+    def __init__(self, bind, peer, port=0, *, invite=None):
         local = ipaddress.IPv4Address(bind)
         remote = ipaddress.IPv4Address(peer)
         networks = ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]
@@ -90,6 +91,13 @@ class Endpoint:
         self.errors = []
         self.rejected = self.sessions = 0
         self.pause_until = 0
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.outbound = None
+        if invite is not None:
+            self.outbound = PairedOpen(bind, peer, port, invite)
+            self.listener = None
+            self.port = port
+            return
         self.listener = socket.socket()
         self.listener.settimeout(0.2)
         try:
@@ -102,7 +110,10 @@ class Endpoint:
         except OSError:
             self.listener.close()
             raise
-        self.thread = threading.Thread(target=self.serve, daemon=True)
+
+    def signal(self, sample):
+        if self.outbound:
+            self.outbound.signal(sample)
 
     def __enter__(self):
         self.thread.start()
@@ -118,19 +129,33 @@ class Endpoint:
     def __exit__(self, *_):
         self.stop.set()
         self.interrupt()
-        self.listener.close()
+        if self.listener is not None:
+            self.listener.close()
         self.thread.join(5)
         if self.thread.is_alive():
             raise RunError("Test listener did not stop")
 
     def serve(self):
         while not self.stop.is_set():
-            try:
-                conn, address = self.listener.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                return
+            if self.outbound:
+                if not self.outbound.ready.wait(.2):
+                    continue
+                if self.stop.wait(max(0, self.pause_until - time.monotonic())):
+                    return
+                try:
+                    conn = self.outbound.connect()
+                    address = conn.getpeername()
+                except (OSError, RunError) as exc:
+                    if not self.stop.is_set():
+                        self.errors.append(type(exc).__name__)
+                    return
+            else:
+                try:
+                    conn, address = self.listener.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    return
             with conn:
                 if address[0] != self.peer or time.monotonic() < self.pause_until:
                     self.rejected += 1
@@ -250,11 +275,11 @@ class Clip:
 
 
 class Fixture(Endpoint):
-    def __init__(self, bind, peer, clip, port=0, *, auth=None):
+    def __init__(self, bind, peer, clip, port=0, *, auth=None, invite=None):
         self.clip = clip
         self.auth = auth
         self.epochs = []
-        super().__init__(bind, peer, port)
+        super().__init__(bind, peer, port, invite=invite)
 
     def handle(self, conn):
         channels = {}

@@ -3,7 +3,6 @@ package org.lightninggoats.shield
 import java.io.BufferedInputStream
 import java.io.Closeable
 import java.io.DataInputStream
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
@@ -15,7 +14,8 @@ internal class Rtsp(
     private val config: LabConfig, private val timeline: Timeline, private val stats: Stats,
     private val ready: (List<InputTrack>) -> Unit, private val packet: (InputTrack, AccessUnit) -> Unit
 ) : Closeable {
-    private val socket = Socket()
+    private val link = MediaSocket(config, stats, receiver = false)
+    private lateinit var socket: Socket
     private val uri = "rtsp://${config.camera.hostAddress}:${config.port}${config.path}"
     private var session = ""
     private var challenge = ""
@@ -26,9 +26,7 @@ internal class Rtsp(
     private val earlyPackets = ArrayDeque<Pair<Int, ByteArray>>()
 
     fun play() {
-        socket.tcpNoDelay = true
-        socket.soTimeout = 5000
-        socket.connect(InetSocketAddress(config.camera, config.port), 5000)
+        socket = link.open(5000)
         input = DataInputStream(BufferedInputStream(socket.getInputStream(), 128 * 1024))
         request("OPTIONS", uri)
         val describe = request("DESCRIBE", uri, "Accept: application/sdp\r\n")
@@ -112,7 +110,7 @@ internal class Rtsp(
 
     override fun close() {
         running.set(false)
-        runCatching { socket.close() }
+        link.close()
     }
 
     class AccessDenied : Exception()

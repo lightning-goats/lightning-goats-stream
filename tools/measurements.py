@@ -395,7 +395,8 @@ def analyze_trial(directory):
                 "previewSwapErrors", "previewSurfaceErrors", "telemetryLost", "publishRetries", "rtspRetries",
                 "audioDiscontinuities", "audioOverflow", "publishOverflows", "decoderOverflow", "rtpGaps",
                 "incompleteFrames", "repeatedConfig", "connections", "attachments", "monitorDrops", "audioPrerollEvictions",
-                "timestampUnavailable", "frameIdUnavailable", "slowSwaps", "activityStops", "adtsUnits")
+                "timestampUnavailable", "frameIdUnavailable", "slowSwaps", "activityStops", "adtsUnits",
+                "rtmpListening", "rtmpPaired", "rtspListening", "rtspPaired", "discardedWhileReconnecting")
     result["counters"] = {k: final.get(k, 0) for k in counters}
     result["unexpected"] = {k: final[k] for k in (
         "previewShutdownStalled", "inputShutdownStalled", "previewError", "error", "location") if k in final}

@@ -36,6 +36,11 @@ internal class LabConfig(json: JSONObject) {
     val localMux = json.optBoolean("localMux") && fixture
     val maxSeconds = json.optInt("limit", 600)
     val publish get() = encode && !localMux
+    val invitation = if (json.has("acceptOn") || json.has("lanSecret")) {
+        val local = privateIp(json.getString("acceptOn"), false)
+        require(!localMux && (fixture || publish) && sink.isSiteLocalAddress && sink != local)
+        LanInvitation(local, json.getString("lanSecret"))
+    } else null
     // ADB reverse coalesces RTSP data into bursts. Keep the lower lead time
     // for direct LAN fixtures and cameras and report the difference.
     val playoutLeadUs = if (fixture && camera.isLoopbackAddress) 360_000L else 240_000L

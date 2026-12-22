@@ -18,6 +18,7 @@ from canary import exercise, stop_session
 from device import APK, Device, PACKAGE, ROOT, RunError
 from fixture import Clip, Fixture
 from lan_rules import SINK_PORT, SOURCE_PORT, temporary
+from paired_lan import invitation
 from profile_g1 import CONFIG, load
 from receiver import Receiver
 
@@ -57,12 +58,14 @@ def build():
 
 
 def challenge(device, clip, transport="reverse", temporary_firewall=False):
+    if temporary_firewall and transport != "lan":
+        raise RunError("Temporary rules require direct LAN mode")
     audit = []
-    lan = route(device, transport) if transport == "lan" else None
+    lan = route(device, transport) if transport != "reverse" else None
     with ExitStack() as stack:
         if temporary_firewall and lan:
             stack.enter_context(temporary(*lan, (SOURCE_PORT, SINK_PORT), 60, audit))
-        result = exercise(device, clip, lan=lan)
+        result = exercise(device, clip, lan=lan, fedora_connect=transport == "fedora-connect")
     result["transport"] = transport
     result["runtime_rules"] = audit
     result["apk_sha256"] = device.verified_apk()
@@ -120,19 +123,23 @@ def session_options(directory, options, device, stack, clip, description):
     host, peer = route(device, description["transport"])
     reverse = description["transport"] == "reverse"
     sink = fixture = None
+    invite = None
+    if description["transport"] == "fedora-connect":
+        invite = invitation(host, peer)
+        options.update(invite)
     if description.get("temporary_firewall"):
-        if reverse:
+        if description["transport"] != "lan":
             raise RunError("Temporary rules require direct LAN mode")
         ports = [p for p, enable in ((SOURCE_PORT, options["fixture"]), (SINK_PORT, options["encode"])) if enable]
         stack.enter_context(temporary(host, peer, ports, description["seconds"] + description["warmup"],
                                       description.setdefault("runtime_rules", [])))
     if options["encode"]:
-        sink = stack.enter_context(Receiver(host, peer, directory, 0 if reverse else SINK_PORT))
+        sink = stack.enter_context(Receiver(host, peer, directory, 0 if reverse else SINK_PORT, invite=invite))
         if reverse:
             stack.enter_context(device.reverse(SINK_PORT, sink.port))
         options.update(sink=host, sinkPort=SINK_PORT, route=sink.route)
     if options["fixture"]:
-        fixture = stack.enter_context(Fixture(host, peer, clip, 0 if reverse else SOURCE_PORT))
+        fixture = stack.enter_context(Fixture(host, peer, clip, 0 if reverse else SOURCE_PORT, invite=invite))
         if reverse:
             stack.enter_context(device.reverse(SOURCE_PORT, fixture.port))
         options.update(source=host, sourcePort=SOURCE_PORT, sink=host)
@@ -179,6 +186,9 @@ def observe(device, control, directory, meta, fixture, sink):
             if fixture and fixture.errors or sink and sink.errors:
                 meta["error"] = "Local media service error"
                 break
+            for endpoint in (fixture, sink):
+                if endpoint:
+                    endpoint.signal(current)
             if first is None and current.get("rendered", 0) and (sink is None or sink.first_video is not None):
                 first = sink.first_video if sink is not None else now
                 meta["first"] = first

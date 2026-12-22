@@ -7,8 +7,6 @@ import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -93,17 +91,14 @@ private fun DataOutputStream.u24(number: Int) {
 }
 
 /** Intentionally interoperates only with tools/receiver.py. No arbitrary destination URL. */
-private class LabConnection(private val config: LabConfig) : Closeable {
-    private val socket = Socket()
+private class LabConnection(private val config: LabConfig, stats: Stats) : Closeable {
+    private val link = MediaSocket(config, stats, receiver = true)
     private lateinit var input: DataInputStream
     private lateinit var output: DataOutputStream
     private var chunk = 128
 
     fun open() {
-        socket.soTimeout = 3500
-        socket.tcpNoDelay = true
-        socket.sendBufferSize = 128 * 1024
-        socket.connect(InetSocketAddress(config.sink, config.sinkPort), 3500)
+        val socket = link.open(3500)
         output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 65536))
         input = DataInputStream(BufferedInputStream(socket.getInputStream()))
         output.writeByte(3)
@@ -211,7 +206,7 @@ private class LabConnection(private val config: LabConfig) : Closeable {
     }
 
     override fun close() {
-        runCatching { socket.close() }
+        link.close()
     }
 }
 
@@ -223,6 +218,7 @@ internal class Publisher(
     private val packets = ArrayBlockingQueue<Packet>(90)
     private val active = AtomicBoolean(true)
     private val requestReset = AtomicBoolean()
+    @Volatile private var reconnecting = false
     @Volatile private var video: ByteArray? = null
     @Volatile private var audio: ByteArray? = null
     @Volatile private var needsAudio = true
@@ -240,16 +236,21 @@ internal class Publisher(
     }
 
     fun offer(packet: Packet) {
+        // Preserve initial audio preroll, but never let media from an outage
+        // back up behind a reconnect or overflow the queue while waiting.
+        if (reconnecting) {
+            stats.increment("discardedWhileReconnecting")
+            return
+        }
         if (!packets.offer(packet)) {
             stats.increment("publishOverflows")
-            packets.clear()
-            requestReset.set(true)
-            connection?.close()
+            reset()
         }
         stats.put("sendQueue", packets.size)
     }
 
     fun reset() {
+        reconnecting = true
         packets.clear()
         requestReset.set(true)
         connection?.close()
@@ -258,12 +259,14 @@ internal class Publisher(
     private fun send() {
         var backoff = 350L
         while (active.get()) {
-            val link = LabConnection(config)
+            val link = LabConnection(config, stats)
             connection = link
             requestReset.set(false)
             try {
                 stats.put("publish", "Connecting to G1")
                 link.open()
+                if (requestReset.get() || !active.get()) continue
+                reconnecting = false
                 stats.increment("connections")
                 if (backoff != 350L || video != null) sync()
                 var origin = -1L
@@ -305,9 +308,12 @@ internal class Publisher(
                     stats.put("publish", "Retry " + exception.javaClass.simpleName)
                 }
             } finally {
+                reconnecting = true
                 link.close()
                 connection = null
                 packets.clear()
+                stats.put("sendQueue", 0)
+                stats.put("interleaveQueue", 0)
             }
             if (active.get()) {
                 runCatching { Thread.sleep(backoff) }

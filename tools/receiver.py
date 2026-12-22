@@ -137,14 +137,14 @@ def flv_tag(kind, stamp, payload):
 
 
 class Receiver(Endpoint):
-    def __init__(self, bind, peer, directory, port=0):
+    def __init__(self, bind, peer, directory, port=0, *, invite=None):
         self.directory = Path(directory)
         self.route = "poc-" + secrets.token_hex(12)
         self.captures = []
         self.bytes = 0
         self.video_count = self.audio_count = 0
         self.first_video = self.last_video = None
-        super().__init__(bind, peer, port)
+        super().__init__(bind, peer, port, invite=invite)
 
     def handle(self, conn):
         with conn.makefile("rb") as stream:
