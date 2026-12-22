@@ -55,6 +55,15 @@ class MediaSuite(unittest.TestCase):
             y[710:710+pixels.shape[0], 1600:1600+pixels.shape[1]] = pixels
             self.assertEqual(decode_qr(y), code if code in TEST_CODES else "unreadable")
 
+    def test_flash_tone_requires_references_across_whole_interval(self):
+        cases = (([12, 16, 20], [2, 10, 10], False), ([11, 909, 1807], [1, 899, 1797], True),
+                 ([13, 1809], [3, 3, 1799], False))
+        for times, anchors, valid in cases:
+            sync = flash_tone(times, [t + .060 for t in times], 10, 1810)
+            self.assertEqual(sync["start_middle_end"], valid)
+            self.assertEqual(sync["flash_times_s"], anchors)
+            self.assertEqual(sync["max_abs_ms"], 60)
+
     def test_packet_discontinuities_and_keyframe_boundaries(self):
         data = [(i/30, round(i*1000/30), 12500, i % 60 == 0) for i in range(600)]
         report = packet_summary(data)

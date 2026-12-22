@@ -364,7 +364,8 @@ def analyze_trial(directory):
         "sourceAdjustmentUs", "supervisedUpload", "playoutLeadUs"
     )}
     counters = ("configuredEncoder", "configuredDecoder", "latched", "rendered", "swaps", "sentVideo", "sentAudio",
-                "missed", "repeats", "sourceGaps", "decimated", "lateDecode", "staleSlots", "previewDropped",
+                "missed", "repeats", "sourceGaps", "decimated", "scheduledDecimation",
+                "lateDecode", "staleSlots", "previewDropped",
                 "previewSwapErrors", "previewSurfaceErrors", "telemetryLost", "publishRetries", "rtspRetries",
                 "audioDiscontinuities", "audioOverflow", "publishOverflows", "decoderOverflow", "rtpGaps",
                 "incompleteFrames", "repeatedConfig", "connections", "attachments", "monitorDrops", "audioPrerollEvictions",

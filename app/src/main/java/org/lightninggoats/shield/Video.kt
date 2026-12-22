@@ -105,13 +105,20 @@ internal class VideoDecoder(
 
     private fun decode() {
         val info = MediaCodec.BufferInfo()
+        val schedule = VideoSchedule()
         while (active.get()) {
             val index = codec.dequeueOutputBuffer(info, 10000)
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 stats.put("decoded", Capabilities.format(codec.outputFormat))
             } else if (index >= 0) {
                 val available = System.nanoTime()
-                val target = timeline.originNs + (info.presentationTimeUs + timing.adjustmentUs) * 1000 - 17_000_000L
+                val slot = schedule.choose(info.presentationTimeUs + timing.adjustmentUs)
+                if (slot < 0) {
+                    codec.releaseOutputBuffer(index, false)
+                    stats.increment("scheduledDecimation")
+                    continue
+                }
+                val target = timeline.originNs + timeline.stamp(slot) - 500_000_000L / FPS
                 waitFor(target, active)
                 if (System.nanoTime() > target + 20_000_000L) stats.increment("lateDecode")
                 codec.releaseOutputBuffer(index, active.get())

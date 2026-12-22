@@ -5,6 +5,41 @@ import org.junit.Test
 import kotlin.math.abs
 
 class TimingTest {
+    @Test fun clockCrossingsCostOneSlotInsteadOfAlternatingSkipsAndRepeats() {
+        for (ppm in listOf(-47L, 47L, -150L, 150L)) {
+            val schedule = VideoSchedule()
+            var last = -1L
+            var dropped = 0
+            var held = 0L
+            repeat(3600 * FPS) { i ->
+                val pts = i * 1_000_000L / FPS
+                val jitter = if (i % 2 == 0) 2_000L else -2_000L
+                val mapped = pts + pts * ppm / 1_000_000 + jitter
+                val slot = schedule.choose(mapped)
+                if (slot == -1L) {
+                    dropped++
+                } else {
+                    assertTrue(slot > last)
+                    assertTrue(abs(slot * 1_000_000L / FPS - mapped) <= 25_001)
+                    held += slot - last - 1
+                    last = slot
+                }
+            }
+            assertTrue(abs(dropped + held - abs(3600.0 * FPS * ppm / 1_000_000L)) <= 1.0)
+            assertTrue(if (ppm < 0) held == 0L else dropped == 0)
+        }
+    }
+
+    @Test fun slowAndFastSourcesRetainTheirOwnCadence() {
+        val slow = VideoSchedule()
+        assertEquals(listOf(0L, 2L, 4L, 6L), (0..3).map { slow.choose(it * 1_000_000L / 15) })
+        val fast = VideoSchedule()
+        val slots = (0 until 600).map { fast.choose(it * 1_000_000L / 60) }.filter { it >= 0 }
+        assertTrue(slots.size in 300..301)
+        assertTrue(slots.zipWithNext().all { (a, b) -> b == a + 1 })
+        assertEquals(600L, fast.choose(20_000_000L))
+    }
+
     @Test fun hourOfFasterOrSlowerRtpWithNetworkBursts() {
         for (ppm in listOf(-47L, 47L, 150L, -150L)) {
             val timing = InputTiming()

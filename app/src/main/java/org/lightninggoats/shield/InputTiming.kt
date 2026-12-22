@@ -1,5 +1,27 @@
 package org.lightninggoats.shield
 
+import kotlin.math.abs
+
+/**
+ * Assign the image to a GL tick, leaving half a frame for SurfaceTexture delivery.
+ * A smoothly slewed clock must not move decoder releases across the GL wake-up
+ * boundary for hundreds of consecutive frames. Keep the next slot while within
+ * three quarters of a frame, then advance or discard once. PTS stay unchanged.
+ */
+internal class VideoSchedule {
+    private var last = -1L
+
+    fun choose(mappedUs: Long): Long {
+        val scaled = mappedUs.coerceAtLeast(0L) * FPS
+        val next = last + 1
+        val slot = if (abs(scaled - next * 1_000_000) <= 750_000) next
+                   else (scaled + 500_000) / 1_000_000
+        if (slot <= last) return -1L
+        last = slot
+        return slot
+    }
+}
+
 /**
  * Compare RTP source progress to local monotonic time. Use the low end of
  * several seconds of packet arrival errors to ignore bursts of TCP latency.

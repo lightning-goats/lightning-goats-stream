@@ -245,7 +245,14 @@ def flash_tone(flashes, tones, start, end):
         return {"pairs": 0}
     offsets = [v[1] for v in values]
     mid = min(values, key=lambda pair: abs(pair[0] - (start + end) / 2))
-    return {"pairs": len(values), "first_ms": round(values[0][1], 2),
+    # Report when the three synchronization references were actually seen.
+    # A brief burst of pairs at startup cannot cover a 30-minute interval.
+    anchors = (values[0][0], mid[0], values[-1][0])
+    references = (start, (start + end) / 2, end)
+    return {"pairs": len(values), "flash_times_s": [round(t - start, 3) for t in anchors],
+            "start_middle_end": len(set(anchors)) == 3 and all(
+                abs(t - reference) <= 2 * 128 / 30 for t, reference in zip(anchors, references)),
+            "first_ms": round(values[0][1], 2),
             "middle_ms": round(mid[1], 2), "last_ms": round(values[-1][1], 2),
             "max_abs_ms": round(max(map(abs, offsets)), 2), "change_ms": round(abs(offsets[-1] - offsets[0]), 2),
             "range_ms": round(max(offsets) - min(offsets), 2),

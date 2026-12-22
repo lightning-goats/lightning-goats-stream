@@ -63,7 +63,7 @@ def check_window(window, trial, failures, missing, *, timed=False):
                 missing.append("QR and animation changes in matched frames")
         if fixture and timed:
             av = window.get("av", {})
-            if not av.get("pairs") or window["seconds"] < 1800:
+            if not av.get("start_middle_end") or window["seconds"] < 1800:
                 missing.append("30-minute flash and tone evidence")
             elif av["max_abs_ms"] > 150 or av["change_ms"] > 80 or av["range_ms"] > 80:
                 failures.append("Flash/tone skew or change exceeds 150/80 ms")
@@ -212,6 +212,11 @@ def describe_window(name, window):
     rows = [
         ("Duration (s)", window["seconds"]), ("Expected program slots", window["expected_slots"]),
         ("Source rate from RTP timestamps (fps)", d.get("input_rate")),
+        ("RTP arrival rate (fps)", d.get("input_arrival_rate")),
+        ("Largest source arrival gap (ms)", d.get("max_input_gap_ms")),
+        ("RTP to decoder dequeue p95 (ms)", d.get("input_to_decoder_ms", {}).get("p95")),
+        ("RTP to render wake-up p95 (ms)", d.get("input_to_render_ms", {}).get("p95")),
+        ("Incoming AAC access units/s", d.get("source_audio_au_rate")),
         ("Distinct decoded texture timestamps/s", d.get("distinct_texture_fps")),
         ("Repeated textures", d.get("repeated_textures")), ("Missed render slots", d.get("missing_scheduled")),
         ("Render p95 (ms)", d.get("render_ms", {}).get("p95")), ("Start of render to AVC p95 (ms)", d.get("encode_ms", {}).get("p95")),
@@ -243,7 +248,8 @@ def describe_window(name, window):
                  ("Clock half-RTT p95 (ms)", p.get("clock_half_rtt_ms")),
                  ("Matched counters with QR and animation", window.get("matches"))]
     if sync:
-        rows += [("Flash/tone pairs", sync["pairs"]), ("Start / middle / end skew (ms)",
+        rows += [("Flash/tone pairs", sync["pairs"]), ("Measured flash times from interval start (s)",
+                  sync.get("flash_times_s")), ("Start / middle / end skew (ms)",
                   " / ".join(text_value(sync.get(k)) for k in ("first_ms", "middle_ms", "last_ms"))),
                  ("Worst absolute skew (ms)", sync.get("max_abs_ms")), ("Start to end change (ms)", sync.get("change_ms"))]
     return ["", f"### {name}", "", *table(rows)]
@@ -262,6 +268,30 @@ def describe_trial(trial):
         codec = hardware.get(key)
         if codec:
             lines.append(f"- {key[8:]} `{codec['name']}`")
+    if trial.get("media_service"):
+        lines.append("- Android media service reported " + ", ".join(f"`{c}`" for c in trial["media_service"]))
+    if hardware.get("playoutLeadUs"):
+        lines.append(f"- Scheduled input lead {hardware['playoutLeadUs'] / 1000:g} ms")
+    if trial.get("observation"):
+        observation = trial["observation"]
+        lines.append(f"- Operator observed TV picture {text_value(observation.get('visible'))}, "
+                     f"smooth motion {text_value(observation.get('moving_smoothly'))}, "
+                     f"TV-only strip {text_value(observation.get('tv_only_strip_visible'))}")
+    counters = trial["counters"]
+    lines += ["", *table([
+        ("RTP sequence gaps", counters.get("rtpGaps")),
+        ("Incomplete pictures", counters.get("incompleteFrames")),
+        ("Repeated SDP parameter sets", counters.get("repeatedConfig")),
+        ("RTP timestamp gaps", counters.get("sourceGaps")),
+        ("Late decoder releases", counters.get("lateDecode")),
+        ("Scheduled source decimations", counters.get("scheduledDecimation")),
+        ("Extra source callbacks per latch, total", counters.get("decimated")),
+        ("Frames dropped by preview", counters.get("previewDropped")),
+        ("Nested ADTS headers removed", counters.get("adtsUnits")),
+        ("Audio timeline resets", counters.get("audioDiscontinuities")),
+        ("Audio preroll evictions", counters.get("audioPrerollEvictions")),
+        ("RTSP / RTMP retries", f"{counters.get('rtspRetries')} / {counters.get('publishRetries')}"),
+    ])]
     if trial["segments"]:
         lines += ["", f"Independently decoded {sum(s['decoded_video'] for s in trial['segments']):,} AVC frames "
                   f"and {sum(s['decoded_audio'] for s in trial['segments']):,} AAC access units. "
@@ -271,6 +301,8 @@ def describe_trial(trial):
         lines += ["", "QR values " + ", ".join(f"`{code}`" for code in first["qr_values"]) +
                   f". Unreadable or wrong samples across all segments {sum(s['qr_mismatches'] for s in trial['segments'])}."]
         if first.get("luma_samples"):
+            lines += ["", f"Decoded AAC peak {text_value(first.get('peak_amplitude'))} of full scale. "
+                      f"Access units below the 0.0001 amplitude threshold {first.get('silent_audio_units')}."]
             lines += ["", f"Camera-only luma p5 / median / p95 {first['luma_levels']} on the 8-bit scale. "
                       f"Median horizontal edge magnitude {first['luma_edge_median']}, "
                       f"contrast {first['luma_contrast_median']}. These describe the recorded scene. "
@@ -367,6 +399,8 @@ def report(session, trials, *, final):
         output["B_cost"] = cost
     lines = [f"# G1 {session['suite']} · {status}", "", f"Profile {session['profile']}, {session['transport']} transport.",
              "", f"Debug APK SHA-256 `{session.get('apk_sha256', 'unknown')}`."]
+    if session.get("installed_sha256_verified"):
+        lines += ["", "The SHA-256 of the installed G1 package matched the local APK."]
     if session.get("error"):
         lines += ["", "Collection stopped. " + session["error"] + "."]
     if expected - ids:
