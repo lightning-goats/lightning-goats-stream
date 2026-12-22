@@ -361,6 +361,20 @@ def describe_trial(trial):
         removed = [str(rule["port"]) for rule in trial["runtime_rules"] if rule.get("removed")]
         if removed:
             lines += ["", "Verified removal of paired-device TCP rules on " + ", ".join(removed) + "."]
+    if trial.get("sender_tcp"):
+        lines += ["", "### Shield TCP observations", "",
+                  "Each row covers one publisher connection. Totals end at the last sampled program slot. "
+                  "Smoothed round-trip times come from periodic samples. The other extremes include slow writes. "
+                  "A retransmission can be spurious. The counters cannot locate a radio fault. "
+                  "ADB reverse measurements describe just the loopback leg.", "",
+                  "| Connection | Last slot | Data segments sent | Retransmissions | p95 RTT (ms) | "
+                  "Max timeout (ms) | Min congestion window | Max unacknowledged | Max backoff |",
+                  "|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+        for data in trial["sender_tcp"]:
+            cells = [text_value(data[k]) for k in ("connection", "last_slot", "data_segs_out", "total_retrans")]
+            cells.append(text_value(data["periodic_srtt_ms"].get("p95")))
+            cells += [text_value(data[k]) for k in ("max_rto_ms", "min_cwnd", "max_unacked", "max_backoff")]
+            lines.append("| " + " | ".join(cells) + " |")
     if trial.get("receiver_tcp") or trial.get("fixture_tcp") or trial.get("receiver_tcp_samples"):
         lines += ["", "### Fedora TCP observations", "",
                   "Out-of-order receive counts cannot establish the packet loss rate or its cause. "
@@ -484,12 +498,15 @@ def describe_trial(trial):
                   f"Over one second in steady state, video {gaps['v_over_one_second']}, "
                   f"audio {gaps['a_over_one_second']}. Up to ten longest video interruptions are shown. "
                   "The adjacent program IDs tie the two arrival times to encoder dequeue events. "
+                  "Slow sends are matched by estimated clock overlap and can involve later frames. "
                   "The control round trip can indicate concurrent ADB delay. All gaps count toward the gate.", "",
                   "| At (s) | Adjacent slots | Arrival gap (ms) | PTS gap (ms) | Encoder gap (ms) | "
-                  "Control RTT (ms) | Next 30 intervals (ms) |", "|---:|---:|---:|---:|---:|---:|---:|"]
+                  "Control RTT (ms) | Next 30 intervals (ms) | Longest overlapping send ≥50 ms (ms) |",
+                  "|---:|---:|---:|---:|---:|---:|---:|---:|"]
         for item in gaps["worst_video"]:
             cells = [text_value(item[k]) for k in ("after_first_arrival_s", "adjacent_slots", "arrival_gap_ms",
                      "wire_pts_gap_ms", "encoder_gap_ms", "overlapping_status_rtt_ms", "next_30_intervals_ms")]
+            cells.append(text_value((item.get("overlapping_slow_write") or {}).get("duration_ms")))
             lines.append("| " + " | ".join(cells) + " |")
     if trial.get("five_minute_trend"):
         lines += ["", "### Five-minute intervals after warm-up", "",

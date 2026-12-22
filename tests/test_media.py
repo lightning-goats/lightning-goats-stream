@@ -13,7 +13,7 @@ from device import RunError
 from fixture import generate, nested_adts
 from measurements import (arrival_interruptions, comparison_mode, connection_window, device_window,
                           display_window, preview_stages, read_events, receiver_latency, reconnect_records,
-                          trend_row, window)
+                          sender_counters, trend_row, window)
 from reporting import check_window
 from run_g1 import trial_plan
 from wire import decode_qr, decoded, flash_tone, packet_summary, span_ms, TEST_CODES
@@ -66,6 +66,20 @@ class MediaSuite(unittest.TestCase):
         self.assertEqual(writes["slowest_slot"], 52)
         self.assertEqual(writes["slowest_ms"], 1245)
         self.assertIsNone(device_window(events, 30, 1)["publisher_writes"]["slowest_ms"])
+
+    def test_sender_socket_counters_never_span_a_reconnect(self):
+        with tempfile.TemporaryDirectory() as path:
+            (Path(path) / "events.csv").write_text(
+                "k,30,1,5,12000,205000,25,14,0,543\nk,31,1,7,86000,400000,3,4,1,554\n"
+                "k,55,2,0,10800,205000,30,10,0,-1\n")
+            a, b = sender_counters(read_events(Path(path)))
+        self.assertEqual((a["total_retrans"], a["data_segs_out"]), (7, 554))
+        self.assertEqual((a["min_cwnd"], a["max_backoff"], a["max_rto_ms"]), (3, 1, 400))
+        self.assertEqual(a["periodic_srtt_ms"]["p95"], 12)
+        self.assertEqual(b["total_retrans"], 0)
+        self.assertIsNone(b["data_segs_out"])
+        self.assertEqual(b["periodic_srtt_ms"], {})
+        self.assertEqual(sender_counters({}), [])
 
     def test_texture_timing_pairs_stages_of_same_acquisition(self):
         with tempfile.TemporaryDirectory() as path:
@@ -181,6 +195,13 @@ class MediaSuite(unittest.TestCase):
         self.assertEqual(gap["overlapping_status_rtt_ms"], 1000)
         self.assertIsNone(gap["next_30_intervals_ms"])
         self.assertFalse(arrival_interruptions(events, samples, [0], arrivals, 10, 300))
+        self.assertIsNone(gap["overlapping_slow_write"])
+        samples[0]["monoNs"] = 3500000000
+        events["n"] = np.array([[305, 1000000000, 1049999999], [313, 1200000000, 2900000000],
+                                [340, 3100000000, 6100000000]])
+        result = arrival_interruptions(events, samples, [0, 300, 301, 302], arrivals, 10, 300)
+        self.assertEqual(result["worst_video"][0]["overlapping_slow_write"],
+                         {"slot": 313, "duration_ms": 1700, "clock_half_rtt_ms": 500})
 
     def test_direct_frame_ids_and_pending_are_distinct(self):
         events = {"p": np.array([[i, i*1000+1, i*1000+6] for i in range(30)]),

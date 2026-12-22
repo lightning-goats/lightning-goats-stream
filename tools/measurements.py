@@ -28,13 +28,14 @@ def summary(values):
 
 
 def read_events(directory):
-    groups = {key: [] for key in ("i", "e", "p", "r", "l", "t", "d", "a", "q", "g", "n")}
+    groups = {key: [] for key in ("i", "e", "p", "r", "l", "t", "d", "a", "q", "g", "n", "k")}
     event_file = directory / "events.csv"
     if event_file.exists():
         with event_file.open() as fp:
             for row in csv.reader(fp):
                 groups[row[0]].append(tuple(map(int, row[1:])))
-    return {k: np.asarray(v, dtype=np.int64).reshape(-1, 4 if k in ("r", "g") else 3)
+    widths = {"r": 4, "g": 4, "k": 9}
+    return {k: np.asarray(v, dtype=np.int64).reshape(-1, widths.get(k, 3))
             for k, v in groups.items()}
 
 
@@ -191,12 +192,54 @@ def connection_window(connections, kind, begin, end):
     return rows, result
 
 
+def sender_counters(events):
+    """Last cumulative counters and sampled gauges, never merged across sockets."""
+    result = []
+    data = events.get("k")
+    if data is None or not len(data):
+        return result
+    for connection in np.unique(data[:, 1]):
+        rows = data[data[:, 1] == connection]
+        # Slot, connection, retransmissions, smoothed RTT, retransmission
+        # timeout, congestion window, unacknowledged, backoff, data segments.
+        regular = rows[rows[:, 0] % 30 == 0]
+        result.append({
+            "connection": int(connection), "samples": len(rows), "periodic": len(regular),
+            "last_slot": int(rows[-1, 0]), "total_retrans": int(rows[-1, 2]),
+            "data_segs_out": int(rows[-1, 8]) if rows[-1, 8] >= 0 else None,
+            "periodic_srtt_ms": summary(regular[:, 3] / 1000),
+            "max_rto_ms": round(int(rows[:, 4].max()) / 1000, 3),
+            "min_cwnd": int(rows[:, 5].min()), "max_unacked": int(rows[:, 6].max()),
+            "max_backoff": int(rows[:, 7].max())
+        })
+    return result
+
+
+def sender_stalls(events, samples):
+    """Project slow write intervals onto the receiver clock. Avoid a slot-based join:
+    the socket can accept many packets before its first blocked write.
+    """
+    writes = events.get("n")
+    if writes is None or not len(writes) or not samples:
+        return []
+    slow = writes[writes[:, 2] - writes[:, 1] >= 50_000_000]
+    if not len(slow):
+        return []
+    clock = [(s["monoNs"], s["hostNs"], s["rttNs"]) for s in samples]
+    offsets, uncertainty = host_offset(clock, slow[:, 1])
+    return [((a + offset) / 1e9, (b + offset) / 1e9,
+             {"slot": int(slot), "duration_ms": round(int(b - a) / 1e6, 3),
+              "clock_half_rtt_ms": uncertainty})
+            for (slot, a, b), offset in zip(slow, offsets)]
+
+
 def arrival_interruptions(events, samples, ids, arrivals, warmup, duration):
     """Compare wire silences to the adjacent output slots, independent of clock offset."""
     video = arrivals["v"]
     if not video or len(video) != len(ids):
         return {}
     encoder = {round(pts * 30 / 1e6): stamp for pts, stamp, _ in events["e"]}
+    stalls = sender_stalls(events, samples)
     output = {}
     for key in ("v", "a"):
         rows = arrivals[key]
@@ -216,6 +259,8 @@ def arrival_interruptions(events, samples, ids, arrivals, warmup, duration):
         for interval, i in sorted(breaks, reverse=True)[:10]:
             a, b = rows[i:i + 2]
             left, right = int(ids[i]), int(ids[i+1])
+            longest = max((detail for start, end, detail in stalls if end > a[0] and start < b[0]),
+                          key=lambda s: s["duration_ms"], default=None)
             # Status timestamps are request midpoints. Include requests whose
             # round trip overlapped the interruption, even when their midpoint did not.
             rtt = max((s["rttNs"] for s in samples
@@ -226,6 +271,7 @@ def arrival_interruptions(events, samples, ids, arrivals, warmup, duration):
                 "arrival_gap_ms": round(interval * 1000, 2),
                 "wire_pts_gap_ms": None if i in boundaries else b[1] - a[1],
                 "new_connection": i in boundaries,
+                "overlapping_slow_write": longest,
                 "adjacent_slots": [left, right],
                 "encoder_gap_ms": (round((encoder[right] - encoder[left]) / 1e6, 3)
                                    if left in encoder and right in encoder else None),
@@ -643,6 +689,7 @@ def analyze_trial(directory):
     else:
         result["elapsed"] = round(meta["end"] - meta["first"], 3)
     events = read_events(directory)
+    result["sender_tcp"] = sender_counters(events)
     surface = read_surface(directory)
     clock = [(s["monoNs"], s["hostNs"], s["rttNs"]) for s in samples]
     if meta["id"] == "E":
