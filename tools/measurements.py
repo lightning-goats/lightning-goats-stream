@@ -71,6 +71,11 @@ def resource_window(samples, memory):
     return {
         "cpu_one_core_pct": cpu_percent(samples), "samples": len(samples),
         "pss_mib": summary([s["pssKb"] / 1024 for s in memory if "pssKb" in s]),
+        "rss_mib": summary([s["rssKb"] / 1024 for s in memory if "rssKb" in s]),
+        "memory_breakdown_mib": {
+            key: summary([s[key + "Kb"] / 1024 for s in memory if key + "Kb" in s])
+            for key in ("java", "native", "code", "stack", "other", "system")
+        },
         "graphics_mib": summary([s["graphicsKb"] / 1024 for s in memory if "graphicsKb" in s]),
         "native_mib": summary([s["nativeBytes"] / 1048576 for s in samples if "nativeBytes" in s]),
         "java_mib": summary([s["javaBytes"] / 1048576 for s in samples if "javaBytes" in s]),
@@ -97,7 +102,7 @@ def resources(directory, meta, samples):
         result["first_10m"] = window(start, start + 600)
         result["last_10m"] = window(end - 600, end)
         first_window, last_window = result["first_10m"], result["last_10m"]
-        for key in ("pss_mib", "graphics_mib", "java_mib", "native_mib"):
+        for key in ("pss_mib", "rss_mib", "graphics_mib", "java_mib", "native_mib"):
             if first_window[key] and last_window[key]:
                 result[key + "_change"] = round(last_window[key]["mean"] - first_window[key]["mean"], 2)
         result["queue_mean_change"] = {

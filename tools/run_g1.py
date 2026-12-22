@@ -86,7 +86,8 @@ def memory(device):
     data = device.shell("dumpsys", "meminfo", "--local", PACKAGE, timeout=6)
     result = {}
     for key, label in (("pssKb", "TOTAL PSS"), ("rssKb", "TOTAL RSS"), ("graphicsKb", "Graphics"),
-                       ("javaKb", "Java Heap"), ("nativeKb", "Native Heap")):
+                       ("javaKb", "Java Heap"), ("nativeKb", "Native Heap"), ("codeKb", "Code"),
+                       ("stackKb", "Stack"), ("otherKb", "Private Other"), ("systemKb", "System")):
         match = re.search(label + r":\s*(\d+)", data)
         if match:
             result[key] = int(match[1])

@@ -541,6 +541,7 @@ def describe_trial(trial):
         ("G1 ANR events", health.get("anrs")), ("G1 crash events", health.get("crashes")),
         ("Max status request RTT (ms)", trial.get("status_rtt_ms", {}).get("max")),
         ("CPU (% of one core)", s["cpu_one_core_pct"]), ("Mean PSS (MiB)", s["pss_mib"].get("mean")),
+        ("Mean RSS (MiB)", s.get("rss_mib", {}).get("mean")),
         ("Mean graphics PSS (MiB)", s["graphics_mib"].get("mean")), ("GC cycles", s["gc_count"]),
         ("Thermal levels", s["thermal_levels"] or None), ("Power (W)", s["power_w"]),
         ("Last vs first steady 10-minute PSS (MiB)", r.get("pss_mib_change")),
@@ -550,11 +551,19 @@ def describe_trial(trial):
     if "first_10m" in r:
         lines += ["", "| Stable window | First 10 min | Last 10 min |", "|---|---:|---:|"]
         for label, key in (("CPU (% of one core)", "cpu_one_core_pct"), ("Process PSS (MiB)", "pss_mib"),
-                           ("Graphics (MiB)", "graphics_mib"), ("Java (MiB)", "java_mib"),
-                           ("Native (MiB)", "native_mib"), ("GC cycles", "gc_count")):
-            values = [r[w][key] for w in ("first_10m", "last_10m")]
+                           ("Process RSS (MiB)", "rss_mib"), ("Graphics (MiB)", "graphics_mib"),
+                           ("Java allocated (MiB)", "java_mib"), ("Native allocated (MiB)", "native_mib"),
+                           ("GC cycles", "gc_count")):
+            values = [r[w].get(key) for w in ("first_10m", "last_10m")]
             cells = [text_value(v.get("mean") if isinstance(v, dict) else v) for v in values]
             lines.append(f"| {label} | {cells[0]} | {cells[1]} |")
+        for name, label in (("java", "Java heap"), ("native", "Native heap"), ("code", "Code"),
+                            ("stack", "Stack"), ("other", "Private other"), ("system", "System")):
+            cells = [r[w].get("memory_breakdown_mib", {}).get(name, {}).get("mean")
+                     for w in ("first_10m", "last_10m")]
+            if any(v is not None for v in cells):
+                lines.append(f"| {label} in Android memory summary (MiB) | {text_value(cells[0])} | "
+                             f"{text_value(cells[1])} |")
         for key in s["queues"]:
             cells = [text_value(r[w]["queues"][key].get("mean")) for w in ("first_10m", "last_10m")]
             lines.append(f"| {key} (mean packets) | {cells[0]} | {cells[1]} |")

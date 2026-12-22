@@ -67,10 +67,17 @@ class ReportTests(unittest.TestCase):
 
     def test_memory_sampling_uses_only_scoped_system_counts(self):
         device = Mock()
-        device.shell.return_value = "Graphics: 6000\nNative Heap: 30200\nTOTAL PSS: 104000 TOTAL RSS: 209000"
-        self.assertEqual(run_g1.memory(device), {"graphicsKb": 6000, "nativeKb": 30200,
-                                                 "pssKb": 104000, "rssKb": 209000})
+        device.shell.return_value = ("Graphics: 6000\nNative Heap: 30200\nTOTAL PSS: 104000 TOTAL RSS: 209000"
+                                     "\nPrivate Other: 1024\nCode: 2048\nSystem: 3072")
+        reading = run_g1.memory(device)
+        self.assertEqual(reading, {"graphicsKb": 6000, "nativeKb": 30200, "pssKb": 104000,
+                                   "rssKb": 209000, "otherKb": 1024, "codeKb": 2048, "systemKb": 3072})
         device.shell.assert_called_once_with("dumpsys", "meminfo", "--local", run_g1.PACKAGE, timeout=6)
+        from measurements import resource_window
+        measured = resource_window([], [reading, {"codeKb": 4096}])
+        self.assertEqual(measured["memory_breakdown_mib"]["code"]["mean"], 3)
+        self.assertEqual(measured["memory_breakdown_mib"]["stack"], {})
+        self.assertEqual(measured["memory_breakdown_mib"]["other"]["mean"], 1)
 
     def test_egl_telemetry_supersedes_duplicate_display_polls(self):
         control = Mock()
