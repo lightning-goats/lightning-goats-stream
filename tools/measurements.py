@@ -207,7 +207,7 @@ def display_window(events, surface, clock, start_slot, slots, meta):
         valid_time = False
     if not valid_time and len(latched) >= 2:
         best, source = latched, "EGL compositor latch"
-    if len(present) >= 2 and result["egl_early_present"] <= len(egl) * .01:
+    if len(present) >= max(2, .95 * len(latched)) and result["egl_early_present"] <= len(egl) * .01:
         best, source, valid_time = present, "EGL display present", True
     if len(best) < 2:
         return result, set()
@@ -423,7 +423,8 @@ def analyze_trial(directory):
         "selectedDecoder", "selectedEncoder", "audioEncoder", "audioDecoder", "decoded", "encoded", "audioInput",
         "audioOutput", "renderer", "gles", "previewWidth", "previewHeight", "codecDiagnostic",
         "rtspAudio", "rtspChannels", "rtspAudioRate", "parameterSets",
-        "displayPresentSupported", "latchTimeSupported", "sdp", "requestedDecoder", "requestedEncoder",
+        "displayPresentSupported", "presentClockRejected", "latchTimeSupported", "sdp",
+        "requestedDecoder", "requestedEncoder",
         "sourceAdjustmentUs", "supervisedUpload", "playoutLeadUs"
     )}
     counters = ("configuredEncoder", "configuredDecoder", "latched", "rendered", "swaps", "sentVideo", "sentAudio",

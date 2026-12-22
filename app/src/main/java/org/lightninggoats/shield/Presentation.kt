@@ -20,6 +20,12 @@ internal class Presentation(private val stats: Stats) {
         }.getOrDefault(0)
         stats.put("displayPresentSupported", mask and 1 != 0)
         stats.put("latchTimeSupported", mask and 2 != 0)
+        // Shield firmware returns present times earlier than the frame request.
+        // Measure compositor latches alone where both clocks are advertised.
+        if (mask == 3 && android.os.Build.MODEL.contains("SHIELD", ignoreCase = true)) {
+            mask = 2
+            stats.put("presentClockRejected", true)
+        }
     }
 
     fun beforeSwap(): Long = if (mask == 0) -1 else next()

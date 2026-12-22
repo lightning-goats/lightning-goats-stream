@@ -16,6 +16,26 @@ from reporting import decision, preview_cost
 
 
 class ReportTests(unittest.TestCase):
+    def test_tv_buffer_size_is_an_explicit_profile_restriction(self):
+        components = {"selectedDecoder": {"hardware": True, "software": False,
+                                          "canonical": "OMX.Nvidia.h264.decode"}}
+        trial = {"id": "B-preview", "transport": "lan", "preview": True, "encode": False,
+                 "elapsed": 610, "seconds": 600, "warmup": 10, "segments": [], "unexpected": {},
+                 "components": components, "source": {"track": "fixture"},
+                 "counters": {"configuredDecoder": 1, "telemetryLost": 0, "audioOverflow": 0,
+                              "decoderOverflow": 0, "audioDiscontinuities": 0, "publishRetries": 0,
+                              "publishOverflows": 0, "rtspRetries": 0},
+                 "steady": {"seconds": 600, "preview": {"surface_fps": 30, "surface_gap_ms": 35}},
+                 "resources": {"steady": {"continuous_severe_seconds": 0}}}
+        self.assertIn("TV buffer dimensions", decision(trial)["missing"])
+        components.update(previewWidth=1280, previewHeight=720)
+        self.assertEqual(decision(trial)["decision"], "CONDITIONAL")
+        self.assertEqual(decision(trial)["limits"], ["Reduced TV preview 1280×720"])
+        components.update(previewWidth=1920, previewHeight=1080)
+        self.assertEqual(decision(trial)["decision"], "PASS")
+        trial["steady"]["preview"]["surface_gap_ms"] = 501
+        self.assertEqual(decision(trial)["decision"], "FAIL")
+
     def test_egl_telemetry_supersedes_duplicate_display_polls(self):
         control = Mock()
         control.call.return_value = {"latchTimeSupported": True, "events": [

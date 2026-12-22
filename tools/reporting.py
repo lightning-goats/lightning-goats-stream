@@ -83,6 +83,12 @@ def decision(trial):
     missing = []
     limits = []
     components = trial["components"]
+    if trial["preview"]:
+        width, height = components.get("previewWidth"), components.get("previewHeight")
+        if not (width and height):
+            missing.append("TV buffer dimensions")
+        elif (width, height) != (1920, 1080):
+            limits.append(f"Reduced TV preview {width}×{height}")
     counts = trial["counters"]
     segments = trial["segments"]
     if trial.get("error"):
@@ -280,6 +286,10 @@ def describe_trial(trial):
         lines.append("- Android media service reported " + ", ".join(f"`{c}`" for c in trial["media_service"]))
     if hardware.get("playoutLeadUs"):
         lines.append(f"- Scheduled input lead {hardware['playoutLeadUs'] / 1000:g} ms")
+    if trial["preview"] and hardware.get("previewWidth"):
+        lines.append(f"- Local TV buffer {hardware['previewWidth']}×{hardware['previewHeight']}")
+    if hardware.get("presentClockRejected"):
+        lines.append("- The Shield reported an unreliable presentation clock. EGL timing measures compositor latches.")
     if trial.get("observation"):
         observation = trial["observation"]
         lines.append(f"- Operator observed TV picture {text_value(observation.get('visible'))}, "
@@ -306,6 +316,12 @@ def describe_trial(trial):
                   f"Detected {sum(s['markers'] for s in trial['segments'])} TV-only markers and "
                   f"{sum(s['packet_mismatches'] for s in trial['segments'])} wire/packet discrepancies."]
         first = trial["segments"][0]
+        video, audio = first["video"], first["audio"]
+        lines += ["", f"Fedora decoded {video.get('width')}×{video.get('height')} {video.get('field_order')} "
+                  f"{video.get('codec_name')} ({video.get('profile')}, {video.get('color_space')})."]
+        if audio:
+            lines.append(f"Audio {audio.get('codec_name')} {audio.get('profile')}, "
+                         f"{audio.get('sample_rate')} Hz, {audio.get('channels')} channels.")
         lines += ["", "QR values " + ", ".join(f"`{code}`" for code in first["qr_values"]) +
                   f". Unreadable or wrong samples across all segments {sum(s['qr_mismatches'] for s in trial['segments'])}."]
         if first.get("luma_samples"):

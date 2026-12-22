@@ -56,7 +56,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(8, 24, 29)) }
         screen = SurfaceView(this)
-        screen.holder.setFixedSize(WIDTH, HEIGHT)
+        // Lighter TV buffer only. The shared program and encoder stay at 1080p.
+        screen.holder.setFixedSize(1280, 720)
         screen.holder.addCallback(this)
         root.addView(screen, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         // This signature is in the Android window only. The receiver scans every frame for it.

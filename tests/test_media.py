@@ -106,6 +106,10 @@ class MediaSuite(unittest.TestCase):
         self.assertEqual(result["surface_fps"], 29)
         self.assertEqual(result["timestamp_source"], "EGL display present")
         self.assertNotIn(0, slots)
+        events["t"][5:, 1] = -1
+        sparse, _ = display_window(events, {}, [], 0, 30, {})
+        self.assertEqual(sparse["timestamp_source"], "EGL compositor latch")
+        self.assertEqual(sparse["surface_fps"], 30)
         events["t"][:, 1] = -1
         fallback, _ = display_window(events, {}, [], 0, 30, {})
         self.assertFalse(fallback["present_time_valid"])
