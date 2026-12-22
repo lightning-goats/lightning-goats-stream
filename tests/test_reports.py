@@ -162,6 +162,23 @@ class ReportTests(unittest.TestCase):
         rows["A"]["decision"] = "FAIL"
         self.assertEqual(campaign.decide(rows, "C"), "FAIL")
 
+    def test_profile_table_does_not_infer_received_size_from_source_or_tv(self):
+        segment = {"video": {"width": 1920, "height": 1080, "codec_name": "h264"},
+                   "audio": {"sample_rate": "44100", "channels": 2, "codec_name": "aac", "profile": "LC"},
+                   "decoded_video": 29, "decoded_audio": 42, "packet_mismatches": 0, "markers": 0}
+        camera = {"id": "D", "decision": "CONDITIONAL", "source": {"width": 2560, "height": 1440},
+                  "components": {"previewWidth": 1280, "previewHeight": 720},
+                  "steady": {"video": {"kbps": 2998}, "matches": 18}, "segments": [segment]}
+        selected = {"qualification": (Path("camera"), {"transport": "lan", "apk_sha256": "f" * 64,
+                                                       "trials": [camera]})}
+        data, markdown = campaign.aggregate(selected)
+        self.assertIn("2560×1440 | 1280×720 | 1920×1080 | CONDITIONAL | **UNVERIFIED**", markdown)
+        self.assertIn("aac LC, 44100 Hz, 2 ch", markdown)
+        self.assertEqual(data["profiles"]["11"]["receiver"]["decoded_audio"], 42)
+        self.assertFalse(data["profiles"]["12"]["receiver"])
+        camera["segments"] = []
+        self.assertIn("2560×1440 | 1280×720 | unknown", campaign.aggregate(selected)[1])
+
     def test_latest_completed_run_and_sibling_links(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

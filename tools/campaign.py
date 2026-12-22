@@ -40,6 +40,39 @@ def decide(rows, camera):
     return "PASS"
 
 
+def receiver_view(row):
+    """Use only the receiver's first probed segment for its format, even on a failed run."""
+    segments = row.get("segments", [])
+    metrics = row.get("steady", {})
+    if not segments:
+        return {}
+    first = segments[0]
+    video = first.get("video", {})
+    audio = first.get("audio", {})
+    return {
+        "first_segment_video": {k: video.get(k) for k in
+                                ("codec_name", "profile", "width", "height", "field_order", "has_b_frames",
+                                 "color_space", "color_range", "color_transfer", "color_primaries")},
+        "first_segment_audio": {k: audio.get(k) for k in ("codec_name", "profile", "channels", "sample_rate")},
+        "steady_video_kbps": metrics.get("video", {}).get("kbps"),
+        "steady_audio_kbps": metrics.get("audio", {}).get("kbps"),
+        "key_median_s": metrics.get("video", {}).get("key_median_s"),
+        "key_max_s": metrics.get("video", {}).get("key_max_s"),
+        "max_arrival_gap_ms": metrics.get("video", {}).get("max_arrival_gap_ms"),
+        "distinct_texture_fps": metrics.get("device", {}).get("distinct_texture_fps"),
+        "matched_preview_states": metrics.get("matches"),
+        "matched_test_codes": metrics.get("matched_qrs", []),
+        "decoded_video": sum(s["decoded_video"] for s in segments),
+        "decoded_audio": sum(s["decoded_audio"] for s in segments),
+        "packet_mismatches": sum(s["packet_mismatches"] for s in segments),
+        "markers": sum(s["markers"] for s in segments),
+    }
+
+
+def dimensions(data):
+    return f"{data['width']}×{data['height']}" if data.get("width") and data.get("height") else "unknown"
+
+
 def aggregate(sessions):
     rows, evidence = {}, {}
     for suite, (directory, result) in sessions.items():
@@ -52,14 +85,43 @@ def aggregate(sessions):
     lines = ["# G1 · Profile decisions", "", f"Debug APK SHA-256 `{result['apk_sha256']}`",
              "", f"Transport {result['transport']}. Both profiles target 1920×1080 progressive, 30 fps, "
              "AVC at 3 Mb/s and 44.1 kHz AAC-LC stereo at 128 kb/s.", "",
-             "| Source | Input | G1 decision |", "|---|---|---|"]
+             "| Source | Input | TV buffer | Fedora received | Camera trial | G1 decision |",
+             "|---|---|---|---|---|---|"]
     for key, track in (("C", "12"), ("D", "11")):
-        source = rows.get(key, {}).get("source", {})
-        size = f"{source['width']}×{source['height']}" if source.get("width") else "unknown"
-        profile["profiles"][track] = {"source": source, "decision": decisions[key]}
-        lines.append(f"| {key} · track {track} | {size} | **{decisions[key]}** |")
+        row = rows.get(key, {})
+        source = row.get("source", {})
+        hardware = row.get("components", {})
+        tv = {"width": hardware.get("previewWidth"), "height": hardware.get("previewHeight")}
+        received = receiver_view(row)
+        wire = received.get("first_segment_video", {})
+        measured = row.get("decision", "UNVERIFIED")
+        profile["profiles"][track] = {"source": source, "decision": decisions[key], "tv_buffer": tv,
+                                      "camera_trial": measured, "receiver": received}
+        lines.append(f"| {key} · track {track} | {dimensions(source)} | {dimensions(tv)} | "
+                     f"{dimensions(wire)} | {measured} | **{decisions[key]}** |")
     lines += ["", "Each profile decision requires A, the three B intervals, E and the relevant camera "
               "interval on the same APK and transport. A missing interval cannot qualify a profile.",
+              "", "## Independent camera measurements", "",
+              "Formats come from the first received segment. Rates and key intervals exclude warm-up. "
+              "Decode totals and packet checks include every segment and the warm-up.", "",
+              "| Track | Video | kb/s | Audio | kb/s | Median / max key interval (s) | Max arrival gap (ms) | "
+              "Decoded AVC / AAC | Packet mismatches | Matched TV states |",
+              "|---|---|---:|---|---:|---:|---:|---:|---:|---:|"]
+    for track, item in profile["profiles"].items():
+        data = item["receiver"]
+        v, a = data.get("first_segment_video", {}), data.get("first_segment_audio", {})
+        video = " ".join(str(v[k]) for k in ("codec_name", "profile", "field_order", "color_space") if v.get(k))
+        audio = (f"{a['codec_name']} {a.get('profile')}, {a.get('sample_rate')} Hz, "
+                 f"{a.get('channels')} ch") if a.get("codec_name") else "unknown"
+        def metric(k):
+            return text_value(data.get(k))
+
+        values = [track, video or "unknown", metric("steady_video_kbps"), audio, metric("steady_audio_kbps"),
+                  metric("key_median_s") + " / " + metric("key_max_s"), metric("max_arrival_gap_ms"),
+                  metric("decoded_video") + " / " + metric("decoded_audio"), metric("packet_mismatches"),
+                  metric("matched_preview_states")]
+        lines.append("| " + " | ".join(values) + " |")
+    lines += ["", "## Trial results",
               "", "| Run | Result | Receiver fps | Missing % | TV updates/s | TV max gap ms | AVC frames | TV markers |",
               "|---|---|---:|---:|---:|---:|---:|---:|"]
     for key in ("A", "B-preview", "B-encode", "B-both", "C", "D", "E"):
