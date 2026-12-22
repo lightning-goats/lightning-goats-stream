@@ -46,7 +46,8 @@ def check_window(window, trial, failures, missing, *, timed=False):
         if video.get("longest_without_key_s", 100) > 4 or abs((video.get("key_median_s") or 0) - 2) > .2:
             failures.append(f"{interval} keyframe cadence")
         if trial["source"].get("audio") != "absent":
-            if (audio.get("packets", 0) < 2 or audio["nonincreasing"] or audio["max_pts_gap_ms"] > 1000
+            if (audio.get("packets", 0) < 2 or audio.get("illegal_duration") or
+                    audio["nonincreasing"] or audio["max_pts_gap_ms"] > 1000
                     or audio["max_arrival_gap_ms"] > 1000 or
                     abs(video["last_ms"] - audio["last_ms"]) > 150 or abs(video["first_ms"] - audio["first_ms"]) > 150):
                 failures.append(f"{interval} audio discontinuity")
@@ -330,6 +331,19 @@ def describe_trial(trial):
         lines += describe_window("First five measured minutes", trial["five_minutes"])
     if "steady" in trial:
         lines += describe_window("Full measured interval", trial["steady"])
+    gaps = trial.get("interruptions", {})
+    if gaps.get("v_over_one_second") or gaps.get("a_over_one_second"):
+        lines += ["", "### Receiver interruptions", "",
+                  f"Over one second in steady state, video {gaps['v_over_one_second']}, "
+                  f"audio {gaps['a_over_one_second']}. Up to ten longest video interruptions are shown. "
+                  "The adjacent program IDs tie the two arrival times to encoder dequeue events. "
+                  "The control round trip can indicate concurrent ADB delay. All gaps count toward the gate.", "",
+                  "| At (s) | Adjacent slots | Arrival gap (ms) | PTS gap (ms) | Encoder gap (ms) | "
+                  "Control RTT (ms) | Next 30 intervals (ms) |", "|---:|---:|---:|---:|---:|---:|---:|"]
+        for item in gaps["worst_video"]:
+            cells = [text_value(item[k]) for k in ("after_first_arrival_s", "adjacent_slots", "arrival_gap_ms",
+                     "wire_pts_gap_ms", "encoder_gap_ms", "overlapping_status_rtt_ms", "next_30_intervals_ms")]
+            lines.append("| " + " | ".join(cells) + " |")
     if trial.get("five_minute_trend"):
         lines += ["", "### Five-minute intervals after warm-up", "",
                   "Rates are frames per second. Gaps and delay are milliseconds. Delay measures encoder "

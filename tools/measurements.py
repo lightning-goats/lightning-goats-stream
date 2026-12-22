@@ -137,6 +137,43 @@ def receiver_latency(events, clock, ids, video):
             "delay_change_ms": round(float(trend), 2)}
 
 
+def arrival_interruptions(events, samples, ids, arrivals, warmup, duration):
+    """Compare wire silences to the adjacent output slots, independent of clock offset."""
+    video = arrivals["v"]
+    if not video or len(video) != len(ids):
+        return {}
+    encoder = {round(pts * 30 / 1e6): stamp for pts, stamp, _ in events["e"]}
+    output = {}
+    for key in ("v", "a"):
+        rows = arrivals[key]
+        breaks = [(b[0] - a[0], i) for i, (a, b) in enumerate(zip(rows, rows[1:]))
+                  if b[0] - a[0] > 1 and warmup * 1000 <= a[1] and b[1] < (warmup + duration) * 1000]
+        output[key + "_over_one_second"] = len(breaks)
+        if key != "v":
+            continue
+        worst = []
+        for interval, i in sorted(breaks, reverse=True)[:10]:
+            a, b = rows[i:i + 2]
+            left, right = int(ids[i]), int(ids[i+1])
+            # Status timestamps are request midpoints. Include requests whose
+            # round trip overlapped the interruption, even when their midpoint did not.
+            rtt = max((s["rttNs"] for s in samples
+                       if s["hostNs"] + s["rttNs"] / 2 >= a[0] * 1e9
+                       and s["hostNs"] - s["rttNs"] / 2 <= b[0] * 1e9), default=None)
+            worst.append({
+                "after_first_arrival_s": round(a[0] - video[0][0], 3),
+                "arrival_gap_ms": round(interval * 1000, 2), "wire_pts_gap_ms": b[1] - a[1],
+                "adjacent_slots": [left, right],
+                "encoder_gap_ms": (round((encoder[right] - encoder[left]) / 1e6, 3)
+                                   if left in encoder and right in encoder else None),
+                "overlapping_status_rtt_ms": round(rtt / 1e6, 2) if rtt is not None else None,
+                "next_30_intervals_ms": (round((rows[i+31][0] - b[0]) * 1000, 2)
+                                         if i + 31 < len(rows) else None),
+            })
+        output["worst_video"] = worst
+    return output
+
+
 def display_window(events, surface, clock, start_slot, slots, meta):
     preview = events["p"]
     rows = preview[(preview[:, 0] >= start_slot) & (preview[:, 0] < start_slot + slots)]
@@ -436,6 +473,9 @@ def analyze_trial(directory):
     if meta["warmup"]:
         result["warmup_metrics"] = window(*args, 0, meta["warmup"])
     result["steady"] = window(*args, meta["warmup"], meta["seconds"])
+    if analysis and arrivals:
+        result["interruptions"] = arrival_interruptions(events, samples, analysis["ids"], arrivals[0],
+                                                       meta["warmup"], meta["seconds"])
     if meta["id"] in ("A", "C", "D"):
         memory = json_lines(directory / "memory.jsonl")
         result["five_minute_trend"] = []

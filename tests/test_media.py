@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_transport import check
 from device import RunError
 from fixture import generate, nested_adts
-from measurements import display_window, receiver_latency, trend_row
+from measurements import arrival_interruptions, display_window, receiver_latency, trend_row
 from reporting import check_window
 from run_g1 import trial_plan
 from wire import decode_qr, decoded, flash_tone, packet_summary, span_ms, TEST_CODES
@@ -83,6 +83,20 @@ class MediaSuite(unittest.TestCase):
         self.assertEqual((a["pss_mib"], b["pss_mib"]), (15, 315))
         self.assertEqual(a["cpu_pct"], 30)
         self.assertIsNone(a["arrival_fps"])
+
+    def test_arrival_stall_is_separate_from_encoder_and_media_timing(self):
+        arrivals = {"v": [(0, 0), (2, 10000), (4.1, 10033), (4.11, 10067)], "a": []}
+        events = {"e": [(10000000, 100000000, 123), (10033333, 136000000, 123)]}
+        samples = [{"hostNs": 4500000000, "rttNs": 1000000000}]
+        result = arrival_interruptions(events, samples, [0, 300, 301, 302], arrivals, 10, 300)
+        self.assertEqual(result["v_over_one_second"], 1)
+        gap = result["worst_video"][0]
+        self.assertEqual(gap["arrival_gap_ms"], 2100)
+        self.assertEqual(gap["wire_pts_gap_ms"], 33)
+        self.assertEqual(gap["encoder_gap_ms"], 36)
+        self.assertEqual(gap["overlapping_status_rtt_ms"], 1000)
+        self.assertIsNone(gap["next_30_intervals_ms"])
+        self.assertFalse(arrival_interruptions(events, samples, [0], arrivals, 10, 300))
 
     def test_direct_frame_ids_and_pending_are_distinct(self):
         events = {"p": np.array([[i, i*1000+1, i*1000+6] for i in range(30)]),
