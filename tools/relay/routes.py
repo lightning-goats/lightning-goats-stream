@@ -1,13 +1,10 @@
 """Strictly scoped LG1 route changes. Stage while idle, promote only after a verified send."""
-from contextlib import contextmanager
-import fcntl
 import os
-from pathlib import Path
 import tempfile
 
 from .egress import Target, NAMES, YOUTUBE
 from .nginx import Instance
-from .security import load_json, private_dir, read_private, store_private
+from .security import exclusive, load_json, private_dir, store_private
 
 
 def disabled():
@@ -60,18 +57,6 @@ def redacted(config):
     return {name: {"configured": bool(config[name]["key"]), "enabled": name in routes,
                    "transport": ("TLS" if routes[name].tls else "PLAINTEXT") if name in routes else "off"}
             for name in NAMES}
-
-
-@contextmanager
-def exclusive(root, name="operator"):
-    if name not in ("operator", "watcher", "passage"):
-        raise ValueError("Unknown lock")
-    fd = os.open(private_dir(root) / (name + ".lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
-    finally:
-        os.close(fd)
 
 
 class Routes:

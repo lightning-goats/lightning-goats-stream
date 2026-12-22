@@ -1,5 +1,7 @@
 """Host-only private files, TLS and one-use enrollment. Never log request bodies."""
 import base64
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import hmac
 import ipaddress
@@ -15,8 +17,7 @@ import subprocess
 import tempfile
 import time
 
-from .publisher import LOOPBACK
-
+LOOPBACK = "127.0.0.1"
 PORT = 31935
 LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 PAIR = b"STUDIO-ENROLL-1\n"
@@ -39,6 +40,18 @@ def private_dir(folder):
             or path.absolute() != path.resolve()):
         raise ValueError("Expected an owner-only relay directory, no symlinks")
     return path
+
+
+@contextmanager
+def exclusive(root, name="operator"):
+    if name not in ("operator", "watcher", "passage", "access"):
+        raise ValueError("Unknown lock")
+    fd = os.open(private_dir(root) / (name + ".lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
 
 
 def read_private(path, max_size=16384):

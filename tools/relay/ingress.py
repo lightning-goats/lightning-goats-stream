@@ -157,7 +157,8 @@ def delivery_hint(bridge):
 
 class Gateway:
     """One authenticated publisher and no queue of deferred sessions."""
-    def __init__(self, root, address, peer, verifier, instance, *, lab, seconds, bridges, notes=False, port=None):
+    def __init__(self, root, address, peer, verifier, instance, *, lab, seconds, bridges, notes=False, port=None,
+                 media_cap=None):
         self.address = local_address(address, lab=lab)
         self.peer = local_address(peer, lab=lab)
         self.lab = lab
@@ -184,6 +185,10 @@ class Gateway:
         self._worker = None
         self._server = threading.Thread(target=self.listen, name="private-ingress", daemon=True)
         self.seconds = seconds
+        if media_cap is not None and (type(media_cap) is not int or not 6 <= media_cap <= 120):
+            raise ValueError("Invalid test broadcast limit")
+        self.media_cap = media_cap
+        self.first_publish = None
         self.accepted = self.rejected = self.sessions = self.ended = self.preflights = 0
         self.video = self.audio = self.last_packet = self.failures = 0
         self.failed_stage = None
@@ -210,6 +215,16 @@ class Gateway:
             if self._client is not None:
                 with suppress(OSError):
                     self._client.shutdown(socket.SHUT_RDWR)
+
+    def remaining(self):
+        return min(self.media_cap or self.seconds, self.until - time.monotonic())
+
+    def limit_publication(self):
+        if self.first_publish is None:
+            self.first_publish = time.monotonic()
+            if self.media_cap is not None:
+                # A reconnect can never extend a test or get another budget.
+                self.until = min(self.until, self.first_publish + self.media_cap)
 
     def __exit__(self, *_):
         self.stop.set()
@@ -253,11 +268,11 @@ class Gateway:
                 conn.do_handshake()
                 stage = "authentication"
                 stream = resources.enter_context(conn.makefile("rb"))
-                incoming = authorize(conn, stream, self.lab, self._verifier, self.session,
-                                     lambda: self.until - time.monotonic())
+                incoming = authorize(conn, stream, self.lab, self._verifier, self.session, self.remaining)
                 if incoming is None:
                     self.preflights += 1
                     return
+                self.limit_publication()
                 stage = "headers"
                 authorized = True
                 self.accepted += 1

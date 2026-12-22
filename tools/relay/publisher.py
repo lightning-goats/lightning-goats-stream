@@ -7,8 +7,8 @@ import threading
 from contextlib import ExitStack, suppress
 
 from .rtmp import MAX_MESSAGE, amf, decode, messages, read, reply, send
+from .security import LOOPBACK
 
-LOOPBACK = "127.0.0.1"
 LAB_APP = "shield-lab"
 LAB_STREAM = "shield-test"
 LIVE_APP = "local"
