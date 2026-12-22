@@ -230,3 +230,13 @@ class FirewallTests(unittest.TestCase):
                 os.umask(old_mask)
             self.assertEqual(rules, {preexisting})
             self.assertEqual(len(calls), 2)
+            lan_access.LEASE.unlink()
+            rules.add(lan_rules.rule_text(self.host, self.peer, 21935))
+            old_mask = os.umask(0o077)
+            try:
+                lan_access.manage(False)
+                lan_access.manage(True)
+            finally:
+                os.umask(old_mask)
+            self.assertEqual(len(rules), 2)
+            self.assertEqual(len(calls), 2)

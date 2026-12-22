@@ -19,7 +19,7 @@ On the configured Fedora laptop, from the repository root, run
 JAVA_HOME="$PWD/.private/tools/jdk-17.0.21.1+2" .private/sdk/build-tools/34.0.0/apksigner verify --verbose app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The package is `org.lightninggoats.shield.poc`. The installer uses `adb -s` for the authorized Shield, `install -r -t` to update only this package and an explicit Activity launch. A timed suite installs its own APK. For manual sideloading first select the paired Shield with the operator's local `ANDROID_SERIAL`, then run
+The package is `org.lightninggoats.shield.poc`. The installer uses `adb -s` for the authorized Shield, `install -r -t` to update only this package and an explicit Activity launch. A timed suite installs its own APK. It checks the SHA-256 of that package's installed `base.apk` against the local artifact and repeats the check before each camera trial. The random Android installation path stays out of the report. For manual sideloading first select the paired Shield with the operator's local `ANDROID_SERIAL`, then run
 
 ```sh
 adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/debug/app-debug.apk

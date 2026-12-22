@@ -11,13 +11,14 @@ import shutil
 import socket
 import subprocess
 import time
+from types import SimpleNamespace
 
 from camera import inspect_tracks, require_canary
 from canary import exercise, stop_session
 from device import APK, Device, PACKAGE, ROOT, RunError
 from fixture import Clip, Fixture
 from lan_rules import SINK_PORT, SOURCE_PORT, temporary
-from profile_g1 import load
+from profile_g1 import CONFIG, load
 from receiver import Receiver
 
 EVIDENCE = ROOT / "evidence"
@@ -327,55 +328,91 @@ def trial_plan(suite, tracks):
 
 
 def run(args):
-    from analyze import summarize
     os.umask(0o077)
     (ROOT / ".private").mkdir(mode=0o700, exist_ok=True)
     EVIDENCE.mkdir(mode=0o700, exist_ok=True)
     with exclusive():
-        when = datetime.now(timezone.utc)
-        out = EVIDENCE / (when.strftime("%Y%m%dT%H%M%SZ-") + args.suite)
-        out.mkdir(mode=0o700)
-        summary = {"started": when.isoformat(), "suite": args.suite, "profile": args.profile,
-                   "transport": args.transport, "decision": "UNVERIFIED"}
-        print("Evidence", out.relative_to(ROOT), flush=True)
-        save(out / "session.json", summary)
-        try:
-            device = Device()
-            summary["hardware"] = device.info
-            if args.installed:
-                summary["apk_sha256"] = hashlib.sha256(APK.read_bytes()).hexdigest()
-                summary["build"] = "Previously built debug APK"
-            else:
-                summary.update(build())
-            if device.install() != summary["apk_sha256"]:
-                raise RunError("G1 APK changed during installation")
-            summary["installed_sha256_verified"] = True
-            clip = Clip()
-            tracks = {}
-            if args.profile == "instar-private":
-                print("Checking the isolated route with fake credentials", flush=True)
-                summary["canary"] = challenge(device, clip, args.transport, args.temporary_firewall)
-                save(out / "session.json", summary)
-                print("Inspecting camera tracks sequentially", flush=True)
-                summary["tracks"] = inspect_tracks()
-                tracks = {t["track"]: t for t in summary["tracks"]}
-                if "12" not in tracks or tracks["12"].get("error"):
-                    raise RunError("Camera track 12 unavailable. Check the private RTSP profile")
-            save(out / "session.json", summary)
-            for name, duration, options in trial_plan(args.suite, tracks):
-                result = collect(device, clip, out, name, duration, args.transport,
-                                 temporary_firewall=args.temporary_firewall, **options)
-                if result.get("error"):
-                    print(name, result["error"], flush=True)
-                    if name in ("smoke", "A") and not result.get("received"):
-                        break
-                summarize(out, final=False)
-        except (RunError, OSError, KeyboardInterrupt) as error:
-            summary["error"] = str(error) if isinstance(error, RunError) else type(error).__name__
-            print(summary["error"], flush=True)
-        finally:
-            summary["finished"] = datetime.now(timezone.utc).isoformat()
-            save(out / "session.json", summary)
-            report = summarize(out, final=True)
-            print(report, flush=True)
+        if args.command == "qualify-lan":
+            return run_pair(args.temporary_firewall)
+        summary, report = _session(args)
         return int(bool(summary.get("error")) or report.get("decision") == "FAIL")
+
+
+def run_pair(temporary_firewall):
+    """One foreground operator command, one APK, two independent LAN reports."""
+    from campaign import latest
+    from lan_access import manage
+    if not CONFIG.is_file():
+        raise RunError("Configure the private camera profile before starting the LAN pair")
+    Device().lan_ip()
+    prepared = build()
+    Clip()  # Prepare the synthetic source before the optional local authentication.
+    if temporary_firewall:
+        manage(close=False)
+    failed = False
+    try:
+        for suite, profile in (("baseline", "fixture"), ("qualification", "instar-private")):
+            args = SimpleNamespace(suite=suite, profile=profile, transport="lan", installed=True,
+                                   temporary_firewall=False)
+            session, report = _session(args, prepared)
+            if session.get("error"):
+                return 130 if session["error"] == "KeyboardInterrupt" else 1
+            failed |= report["decision"] in ("FAIL", "UNVERIFIED")
+        print(latest(), flush=True)
+        return int(failed)
+    finally:
+        if temporary_firewall:
+            manage(close=True)
+
+
+def _session(args, prepared=None):
+    from analyze import summarize
+    when = datetime.now(timezone.utc)
+    out = EVIDENCE / (when.strftime("%Y%m%dT%H%M%SZ-") + args.suite)
+    out.mkdir(mode=0o700)
+    summary = {"started": when.isoformat(), "suite": args.suite, "profile": args.profile,
+               "transport": args.transport, "decision": "UNVERIFIED"}
+    print("Evidence", out.relative_to(ROOT), flush=True)
+    save(out / "session.json", summary)
+    try:
+        device = Device()
+        summary["hardware"] = device.info
+        if prepared:
+            summary.update(prepared)
+        elif args.installed:
+            summary["apk_sha256"] = hashlib.sha256(APK.read_bytes()).hexdigest()
+            summary["build"] = "Previously built debug APK"
+        else:
+            summary.update(build())
+        if device.install() != summary["apk_sha256"]:
+            raise RunError("G1 APK changed during installation")
+        summary["installed_sha256_verified"] = True
+        clip = Clip()
+        tracks = {}
+        if args.profile == "instar-private":
+            print("Checking the isolated route with fake credentials", flush=True)
+            summary["canary"] = challenge(device, clip, args.transport, args.temporary_firewall)
+            save(out / "session.json", summary)
+            print("Inspecting camera tracks sequentially", flush=True)
+            summary["tracks"] = inspect_tracks()
+            tracks = {t["track"]: t for t in summary["tracks"]}
+            if "12" not in tracks or tracks["12"].get("error"):
+                raise RunError("Camera track 12 unavailable. Check the private RTSP profile")
+        save(out / "session.json", summary)
+        for name, duration, options in trial_plan(args.suite, tracks):
+            result = collect(device, clip, out, name, duration, args.transport,
+                             temporary_firewall=args.temporary_firewall, **options)
+            if result.get("error"):
+                print(name, result["error"], flush=True)
+                if name in ("smoke", "A") and not result.get("received"):
+                    break
+            summarize(out, final=False)
+    except (RunError, OSError, KeyboardInterrupt) as error:
+        summary["error"] = str(error) if isinstance(error, RunError) else type(error).__name__
+        print(summary["error"], flush=True)
+    finally:
+        summary["finished"] = datetime.now(timezone.utc).isoformat()
+        save(out / "session.json", summary)
+        report = summarize(out, final=True)
+        print(report, flush=True)
+    return summary, report

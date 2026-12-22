@@ -20,6 +20,18 @@ The smoke uses device-scoped ADB reverse mappings and loopback media sockets. Th
 
 Configure the camera once with `./tools/shield-poc configure` in a private terminal using an existing read-only account. The local file `.private/instar-private.json` must belong to the operator with owner-only permissions. The camera command challenges the exact installed build with fake credentials and requires an independent decode before inspecting any real track. It inspects 12, 11 and 13 one at a time and uses only 12 and 11 for the timed tests.
 
+### One-command LAN retest on the operator laptop
+
+On this Fedora workstation, after authorizing the two temporary rules, use a private terminal as the normal operator. With no other G1 trial or access lease active, run
+
+```sh
+./tools/shield-poc qualify-lan --temporary-firewall
+```
+
+This keeps both suites on the same APK, verifies its installed bytes and prints the combined report. Only the two scoped system firewall commands use sudo. Authenticate on Fedora when prompted, including at cleanup if required. The three-hour expiry still applies if the command is interrupted. When access is already available, omit the flag. The command records measured failures, continues to the second suite when safe and exits nonzero on a failed or unverified suite. Report physical observations for A, C and D during each active interval as described below.
+
+### Individual suites
+
 For a trusted LAN that already admits the paired Shield to the private test ports, the revision 1.1 commands are
 
 ```sh

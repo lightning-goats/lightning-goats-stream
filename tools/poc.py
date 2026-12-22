@@ -55,6 +55,9 @@ def main():
     sub.add_parser("preview", help="Prepare the loopback source for manual Start preview")
     access = sub.add_parser("lan-access", help="Operator-local authentication for two expiring Fedora rules")
     access.add_argument("--close", action="store_true", help="Close only the matching rules added by this lease")
+    pair = sub.add_parser("qualify-lan", help="Run both G1 suites on one APK and summarize A through E")
+    pair.add_argument("--temporary-firewall", action="store_true",
+                      help="Use local sudo for the two approved expiring rules and remove them on exit")
     sub.add_parser("canary")
     observe = sub.add_parser("observe", help="Record a physical TV observation during a visible trial")
     observe.add_argument("--trial", required=True, choices=("A", "C", "D"))
@@ -80,6 +83,9 @@ def main():
         print(json.dumps(record(args.trial, args.state, args.strip)))
     elif args.command == "doctor":
         return doctor()
+    elif args.command == "qualify-lan":
+        from run_g1 import run
+        return run(args)
     elif args.command == "run":
         if args.temporary_firewall and args.transport != "lan":
             parser.error("--temporary-firewall is limited to the direct LAN transport")

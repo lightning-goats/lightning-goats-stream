@@ -3,16 +3,50 @@ import sys
 import json
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import campaign
 from device import RunError
 import observations
+import run_g1
 from reporting import decision, preview_cost
 
 
 class ReportTests(unittest.TestCase):
+    def test_lan_pair_uses_one_build_and_only_opens_explicit_lease(self):
+        for change in (True, False):
+            with patch("run_g1.CONFIG"), patch("run_g1.Device"), patch("run_g1.Clip"), \
+                    patch("run_g1.build", return_value={"apk_sha256": "same"}) as build, \
+                    patch("lan_access.manage") as manage, patch("builtins.print"), \
+                    patch("campaign.latest") as report, patch("run_g1._session") as session:
+                session.side_effect = [({}, {"decision": "FAIL"}), ({}, {"decision": "PASS"})]
+                self.assertEqual(run_g1.run_pair(change), 1)
+                build.assert_called_once()
+                report.assert_called_once()
+                self.assertEqual(manage.call_args_list, [call(close=False), call(close=True)] if change else [])
+                suites = []
+                for invocation in session.call_args_list:
+                    args, apk = invocation.args
+                    suites.append((args.profile, args.suite))
+                    self.assertEqual(args.transport, "lan")
+                    self.assertFalse(args.temporary_firewall)
+                    self.assertEqual(apk["apk_sha256"], "same")
+                self.assertEqual(suites, [("fixture", "baseline"), ("instar-private", "qualification")])
+
+    def test_pair_stops_on_interrupt_and_closes_only_its_lease(self):
+        with patch("run_g1.CONFIG"), patch("run_g1.Device"), patch("run_g1.Clip"), \
+                patch("run_g1.build"), patch("lan_access.manage") as manage, \
+                patch("run_g1._session", return_value=({"error": "KeyboardInterrupt"}, {})) as session:
+            self.assertEqual(run_g1.run_pair(True), 130)
+            session.assert_called_once()
+            self.assertEqual(manage.call_args_list, [call(close=False), call(close=True)])
+            manage.reset_mock()
+            manage.side_effect = RunError("existing lease")
+            with self.assertRaises(RunError):
+                run_g1.run_pair(True)
+            manage.assert_called_once_with(close=False)
+
     def test_transport_failure_before_first_frame_leaves_path_unverified(self):
         error = "rtsp/ConnectException"
         row = {"id": "A", "transport": "lan", "error": error, "received": 0,

@@ -78,5 +78,11 @@ def manage(close):
             lease["added"].remove(p)
         save(LEASE, lease)
         raise
-    print("Expired automatically by", datetime.fromtimestamp(lease["until"], timezone.utc).isoformat())
+    # An empty lease records that both entries were already present. A later
+    # close must succeed without modifying either operator-owned rule.
+    save(LEASE, lease)
+    if not lease["added"]:
+        print("Both entries existed already. No rules changed.")
+        return
+    print("Automatic expiry by", datetime.fromtimestamp(lease["until"], timezone.utc).isoformat())
     print("To end early after testing, run ./tools/shield-poc lan-access --close")
