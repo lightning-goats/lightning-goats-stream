@@ -9,6 +9,27 @@ import java.nio.ByteBuffer
 import java.util.Base64
 
 class RelayTest {
+    @Test fun monitoringRetriesPartialWritesAndNeverReusesTheEncodersPcmBuffer() {
+        val block = MonitorBlock()
+        val original = ByteArray(4096) { it.toByte() }
+        val encoder = original.clone()
+        block.load(encoder, 123456L)
+        encoder.fill(0)
+        val played = ByteArrayOutputStream()
+        for (size in listOf(132, 0, 0, 620, 2048, 1296)) {
+            played.write(block.pcm, block.offset, size)
+            block.advance(size)
+        }
+        assertEquals(0, block.remaining)
+        assertArrayEquals(original, played.toByteArray())
+        assertThrows(IllegalArgumentException::class.java) { block.advance(4) }
+        block.load(encoder, 223456L)
+        assertEquals(0, block.offset)
+        assertEquals(223456L, block.ptsUs)
+        assertThrows(IllegalArgumentException::class.java) { block.advance(-4) }
+        assertThrows(IllegalArgumentException::class.java) { block.advance(3) }
+    }
+
     private fun certificate(address: String): String {
         // Throwaway, one-day test identity. The private part never touches disk.
         val proc = ProcessBuilder("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",

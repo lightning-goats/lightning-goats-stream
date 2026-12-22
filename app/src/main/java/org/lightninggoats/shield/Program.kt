@@ -72,7 +72,7 @@ internal class Program(
                     return@Rtsp
                 }
                 if (sound != null) {
-                    audio = Audio(sound, publisher, timing, stats, muted, ::fail).also { it.start() }
+                    audio = Audio(sound, publisher, timing, stats, muted, timeline, ::fail).also { it.start() }
                 }
                 if (initial) {
                     publisher?.start(sound != null)

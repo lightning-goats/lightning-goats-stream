@@ -151,7 +151,8 @@ def privacy(device, pid, lab, report):
 
 def sample(s):
     counters = ("receipts", "youtubeRoute", "zapRoute", "muted", "monitorSamples", "monitorErrors",
-                "monitorDrops", "managed", "broadcasting", "held", "relaySaved", "sentVideoBytes",
+                "monitorDrops", "monitorPartialWrites", "monitorQueueHighWater", "monitorShutdownStalled",
+                "managed", "broadcasting", "held", "relaySaved", "sentVideoBytes",
                 "sendQueueHighWater", "publishOverflows", "rtspRetries", "preview", "testSession")
     return {**summary(s), **{k: s[k] for k in counters if k in s and isinstance(s[k], (bool, int))}}
 

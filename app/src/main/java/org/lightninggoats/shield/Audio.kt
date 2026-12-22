@@ -1,9 +1,7 @@
 package org.lightninggoats.shield
 
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
 import android.media.MediaCodec
+import android.media.AudioFormat
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import java.io.Closeable
@@ -17,14 +15,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class Audio(
     private val track: InputTrack, private val publisher: Publisher?,
     private val timing: InputTiming, private val stats: Stats,
-    private val muted: AtomicBoolean, private val fail: (String, Throwable) -> Unit
+    muted: AtomicBoolean, timeline: Timeline, private val fail: (String, Throwable) -> Unit
 ) : Closeable {
     private val active = AtomicBoolean(true)
     private val queue = ArrayBlockingQueue<AccessUnit>(80)
     private val worker = Thread(::process, "G1-Audio")
     private var decoder: MediaCodec? = null
     private var encoder: MediaCodec? = null
-    private var speaker: AudioTrack? = null
+    private val monitor = TvAudio(muted, stats, timeline)
     private var sampleRate = track.rate
     private var channels = track.channels
     private val outputTime = PcmTimeline()
@@ -33,7 +31,7 @@ internal class Audio(
     private val decoded = MediaCodec.BufferInfo()
     private val encoded = MediaCodec.BufferInfo()
 
-    fun start() = worker.start()
+    fun start() { monitor.start(); worker.start() }
     fun input(unit: AccessUnit) {
         if (!queue.offer(unit)) stats.increment("audioOverflow")
         stats.put("audioQueue", queue.size)
@@ -81,7 +79,6 @@ internal class Audio(
                 runCatching { codec.stop() }
                 codec.release()
             }
-            speaker?.release()
         }
     }
 
@@ -196,15 +193,7 @@ internal class Audio(
                 if (!pcm.hasRemaining()) {
                     val stamp = outputTime.packetStartUs()
                     encoder?.let { submit(it, pcm.array(), stamp, ::drainEncoder) }
-                    try {
-                        monitor(pcm.array())
-                    } catch (_: RuntimeException) {
-                        // A TV output error must not interrupt the encoder.
-                        muted.set(true)
-                        runCatching { speaker?.release() }
-                        speaker = null
-                        stats.increment("monitorErrors")
-                    }
+                    monitor.offer(pcm.array(), stamp)
                     stats.increment("pcmSamples", 1024)
                     pcm.clear()
                 }
@@ -214,31 +203,10 @@ internal class Audio(
         }
     }
 
-    private fun monitor(data: ByteArray) {
-        if (muted.get()) {
-            speaker?.release()
-            speaker = null
-            return
-        }
-        if (speaker == null) {
-            speaker = AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
-                .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
-                .setBufferSizeInBytes(maxOf(16384, AudioTrack.getMinBufferSize(RATE,
-                    AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)))
-                .build().also { it.play() }
-        }
-        val written = speaker!!.write(data, 0, data.size, AudioTrack.WRITE_NON_BLOCKING)
-        if (written < 0) error("AudioTrack unavailable")
-        if (written > 0) stats.increment("monitorSamples", written.toLong() / 4)
-        if (written != data.size) stats.increment("monitorDrops")
-    }
-
     override fun close() {
         active.set(false)
         worker.interrupt()
         worker.join(2000)
+        monitor.close()
     }
 }
