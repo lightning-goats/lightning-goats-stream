@@ -496,12 +496,15 @@ def describe_trial(trial):
         lines += ["", "### Display gaps above 500 ms", "",
                   f"Total {pauses['over_500_ms']}. Up to ten longest gaps are shown. Counts refer to events "
                   "between successive display timestamps on the Shield. Texture acquisition shows the longest "
-                  "overlapping call over 16 ms. A coincidence cannot identify the cause.", "",
+                  "overlapping call over 16 ms. Swap duration and the signed interval after that swap refer to "
+                  "the frame ending the gap. Intervals can overlap. A coincidence cannot identify the cause.", "",
                   "| Program time (s) | Slots | Gap (ms) | Input pictures | Decoder releases | Input audio | "
-                  "AVC output | Swaps | Texture acquisition (ms) |", "|---:|---|---:|---:|---:|---:|---:|---:|---:|"]
+                  "AVC output | Swaps | Texture acquisition (ms) | Swap (ms) | Timestamp after swap end (ms) |",
+                  "|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
         for item in pauses["longest"]:
             cells = [text_value(item.get(k)) for k in ("seconds", "slots", "gap_ms", "input_frames",
-                     "decoder_releases", "input_audio", "encoder_frames", "swaps", "longest_texture_acquire_ms")]
+                     "decoder_releases", "input_audio", "encoder_frames", "swaps", "longest_texture_acquire_ms",
+                     "swap_ms", "timestamp_after_swap_end_ms")]
             lines.append("| " + " | ".join(cells) + " |")
     gaps = trial.get("interruptions", {})
     if gaps.get("v_over_one_second") or gaps.get("a_over_one_second"):

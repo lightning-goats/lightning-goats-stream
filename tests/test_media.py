@@ -253,6 +253,8 @@ class MediaSuite(unittest.TestCase):
         self.assertEqual(row["slots"], [15, 31])
         self.assertEqual(row["gap_ms"], 535)
         self.assertEqual(row["longest_texture_acquire_ms"], 489)
+        self.assertEqual(row["swap_ms"], 1)
+        self.assertEqual(row["timestamp_after_swap_end_ms"], 1)
         self.assertEqual((row["input_frames"], row["encoder_frames"], row["swaps"]), (2, 0, 1))
         self.assertNotIn("input_audio", row)
         failures, missing = [], []

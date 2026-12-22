@@ -325,6 +325,15 @@ def display_interruptions(events, slots, stamps, start_slot):
         spans = [float(end - begin) / 1e6 for _, begin, end in events.get("l", ())
                  if end > left and begin < right]
         row["longest_texture_acquire_ms"] = round(max(spans), 3) if spans else None
+        # The delayed frame can have been submitted before a later slow
+        # texture acquisition began. Match the timestamp to its own swap.
+        swaps = events.get("p")
+        if swaps is not None and len(swaps):
+            hit = swaps[swaps[:, 0] == slots[i + 1]]
+            if len(hit) == 1:
+                _, begin, end = hit[0]
+                row["swap_ms"] = round(float(end - begin) / 1e6, 3)
+                row["timestamp_after_swap_end_ms"] = round(float(right - end) / 1e6, 3)
         result["longest"].append(row)
     return result
 
