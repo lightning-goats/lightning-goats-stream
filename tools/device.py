@@ -77,18 +77,38 @@ class Device:
             raise RunError("LAN tests require a private IPv4 Shield")
         return str(ip)
 
+    def existing_state(self):
+        """Inspect without relaunching. Android may cache a process after Exit."""
+        pid = self.shell("pidof " + PACKAGE + " || true")
+        if not pid:
+            return None
+        if not pid.isdecimal():
+            raise RunError("Ambiguous Shield process")
+        try:
+            with self.commands(attempts=2) as ctrl:
+                return ctrl.call("status")
+        except RunError:
+            # A closed activity has no ADB listener. Fail closed on an
+            # ambiguous process, a running worker or an owned connection.
+            rows = self.shell("ps -T -p " + pid + " -o PID,TID,COMM").splitlines()
+            threads = [row.split(maxsplit=2) for row in rows if row.split() and row.split()[0] == pid]
+            if (not threads or not any(row[1:2] == [pid] for row in threads) or
+                    any(len(row) != 3 or row[2].startswith(("G1-", "Studio-")) for row in threads) or
+                    self.shell("pidof " + PACKAGE + " || true") != pid):
+                raise RunError("Cannot confirm that the cached Shield process is inactive") from None
+            return None
+
     def install(self):
         if not APK.is_file():
             raise RunError("Missing debug APK")
         # A debug update resets the process. Do not interrupt an owned run,
         # a live confirmation or an on-air session, even on another APK.
-        if self.shell("pidof " + PACKAGE + " || true").isdecimal():
-            with self.commands(attempts=2) as ctrl:
-                state = ctrl.call("status")
-                if (state.get("broadcasting") or state.get("pairing") or
-                        state.get("running") and (state.get("managed") or state.get("encoderEnabled")
-                        or state.get("selectedEncoder") or state.get("connections"))):
-                    raise RunError("An active session prevents updating the Shield")
+        state = self.existing_state()
+        if state and (state.get("broadcasting") or state.get("pairing") or state.get("paused")
+                      or state.get("streaming") or state.get("running") and
+                      (state.get("managed") or state.get("encoderEnabled") or state.get("selectedEncoder")
+                       or state.get("connections"))):
+            raise RunError("An active session prevents updating the Shield")
         output = self.adb("install", "-r", "-t", str(APK), timeout=100)
         if b"Success" not in output:
             raise RunError("Shield rejected the G1 APK")
@@ -152,7 +172,10 @@ class Device:
         if "Dreaming" in power or "Asleep" in power or "Dozing" in power:
             self.shell("input", "keyevent", "KEYCODE_WAKEUP")
             time.sleep(.8)
-        result = self.shell("am", "start", "-W", "-n", ACTIVITY, timeout=25)
+        # Use the same task identity for dashboard and Android TV launches.
+        result = self.shell("am", "start", "-W", "-a", "android.intent.action.MAIN", "-c",
+                            "android.intent.category.LEANBACK_LAUNCHER", "-f", "0x10200000",
+                            "-n", ACTIVITY, timeout=25)
         if "Error" in result or "Exception" in result:
             raise RunError("G1 activity did not start")
         with self.commands() as connection:

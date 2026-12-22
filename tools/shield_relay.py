@@ -153,7 +153,9 @@ def sample(s):
     counters = ("receipts", "youtubeRoute", "zapRoute", "muted", "monitorSamples", "monitorErrors",
                 "monitorDrops", "monitorPartialWrites", "monitorQueueHighWater", "monitorShutdownStalled",
                 "managed", "broadcasting", "held", "relaySaved", "sentVideoBytes",
-                "sendQueueHighWater", "publishOverflows", "rtspRetries", "preview", "testSession")
+                "sendQueueHighWater", "publishOverflows", "rtspRetries", "preview", "testSession",
+                "streaming", "paused", "rtspSessions", "encoderStarts", "relayStarts", "relayPauses",
+                "streamProblem", "panelVisible", "exitVisible", "reviewVisible")
     return {**summary(s), **{k: s[k] for k in counters if k in s and isinstance(s[k], (bool, int))}}
 
 
@@ -267,6 +269,8 @@ def check(profile, seconds, *, fault=True, restore=False):
         raise RunError("Insufficient space for two bounded private captures")
     with exclusive(), tempfile.TemporaryDirectory(dir=ROOT / ".private") as temp:
         device = Device()
+        previous = device.existing_state() if restore else None
+        audible = bool(previous and previous["running"] and not previous["muted"])
         installed = prepare_device(device)
         options = camera_options(device) if camera else dict(fixture=True, preview=True)
         references = {"lightning": set(), "cashu": set()} if camera else None
@@ -292,7 +296,7 @@ def check(profile, seconds, *, fault=True, restore=False):
                 report["process"] = device.health_end(health)
                 if (restore and report["elapsed"] >= seconds and not report["app"].get("error")
                         and report["app"].get("cameraSaved") and not report["app"].get("relaySaved")):
-                    report["restored"] = sample(saved_preview(device, control, audible=True))
+                    report["restored"] = sample(saved_preview(device, control, audible=audible))
             print("Private session stopped. Checking both recordings.", flush=True)
             report["receivers"] = compare(lab, references=references, sample=out / "private-preview.jpg" if camera else None)
             report["clean"] = privacy(device, health[0], lab, report)

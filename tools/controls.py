@@ -12,7 +12,7 @@ from run_g1 import EVIDENCE, SOURCE_PORT, exclusive, save
 def press(device, direction):
     # Check active package and deliver the key in a single shell invocation.
     # Never send keys to another activity or capture the contents of its window.
-    key = {"center": 23, "right": 22, "left": 21, "back": 4}[direction]
+    key = {"center": 23, "right": 22, "left": 21, "back": 4, "play_pause": 85}[direction]
     device.shell("dumpsys window displays | grep 'mCurrentFocus=' | grep -Fq '" + PACKAGE
                  + "/org.lightninggoats.shield.MainActivity' && input keyevent " + str(key))
     time.sleep(.35)
@@ -37,8 +37,11 @@ def pause_saved_preview(device, control):
         raise RunError("This is not a private camera-only preview")
     if state["settingsVisible"]:
         press(device, "back")
-    press(device, "back")    # Always hide the panel first.
-    press(device, "center")  # Opens it with Stop focused.
+    if state.get("panelVisible", True):
+        press(device, "back")
+    press(device, "center")  # Opens the camera-only panel with Stop focused.
+    if control.call("status").get("focus", "stop") != "stop":
+        raise RunError("Unexpected camera preview focus")
     press(device, "center")
     wait(control, lambda s: not s["running"])
 

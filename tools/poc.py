@@ -56,6 +56,9 @@ def main():
     page.add_argument("--verify", action="store_true", help="Verify a bounded private encode over ADB")
     sub.add_parser("check-transport")
     sub.add_parser("pair-relay", help="Enroll this Shield with an initialized private relay. No broadcast")
+    tv = sub.add_parser("check-tv", help="Exercise TV app launch, pause, resume and exit on two private receivers")
+    tv.add_argument("--profile", choices=("fixture", "instar-private"), required=True)
+    tv.add_argument("--resume-saved", action="store_true", help="Restore the saved private camera and prior TV mute")
     dual = sub.add_parser("check-relay", help="Two private RTMPS mock receivers via ADB on this laptop")
     dual.add_argument("--profile", choices=("fixture", "instar-private"), required=True)
     dual.add_argument("--seconds", type=int, default=45)
@@ -120,6 +123,9 @@ def main():
     elif args.command == "pair-relay":
         from shield_relay import pair
         return pair()
+    elif args.command == "check-tv":
+        from check_tv import run
+        return run(args.profile, restore=args.resume_saved)
     elif args.command == "check-relay":
         from shield_relay import check
         return check(args.profile, args.seconds, fault=not args.no_fault, restore=args.resume_saved)
