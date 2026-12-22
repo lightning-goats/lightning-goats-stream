@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+if [ -x .private/venv/bin/python ]; then
+    exec .private/venv/bin/python tools/poc.py "$@"
+fi
+exec python3 tools/poc.py "$@"
