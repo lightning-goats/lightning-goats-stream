@@ -11,6 +11,7 @@ import select
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -73,6 +74,20 @@ def generate(path=CACHE, *, bad=False, program=False, hevc=False):
         temp.unlink(missing_ok=True)
 
 
+def tcp_counters(connection):
+    """Fedora socket only. Offsets follow struct tcp_info in linux/tcp.h."""
+    if not sys.platform.startswith("linux") or not hasattr(socket, "TCP_INFO"):
+        return None
+    try:
+        info = connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 228)
+    except OSError:
+        return None
+    if len(info) < 228:
+        return None
+    return {label: struct.unpack_from("=I", info, offset)[0] for label, offset in (
+        ("total_retrans", 100), ("data_segs_in", 152), ("data_segs_out", 156), ("rcv_ooopack", 224))}
+
+
 class Endpoint:
     """Allow a single active TCP connection from a known peer. No wildcard listeners."""
     def __init__(self, bind, peer, port=0):
@@ -88,6 +103,7 @@ class Endpoint:
         self.stop = threading.Event()
         self.active = None
         self.errors = []
+        self.tcp = []
         self.rejected = self.sessions = 0
         self.pause_until = 0
         self.listener = socket.socket()
@@ -146,6 +162,8 @@ class Endpoint:
                     if not self.stop.is_set() and time.monotonic() >= self.pause_until:
                         self.errors.append(type(exc).__name__)
                 finally:
+                    if len(self.tcp) < 12 and (counts := tcp_counters(conn)):
+                        self.tcp.append(counts)
                     self.active = None
 
 

@@ -305,9 +305,10 @@ def collect(device, clip, out, trial, seconds, transport, *, track=None, preview
     finally:
         if sink:
             meta.update(captures=sink.captures, receiver_errors=sink.errors, rejected=sink.rejected,
-                        bytes=sink.bytes, received=sink.video_count)
+                        bytes=sink.bytes, received=sink.video_count, receiver_tcp=sink.tcp)
         if fixture:
-            meta.update(source_epochs=fixture.epochs, rtsp_sessions=fixture.sessions, fixture_errors=fixture.errors)
+            meta.update(source_epochs=fixture.epochs, rtsp_sessions=fixture.sessions,
+                        fixture_errors=fixture.errors, fixture_tcp=fixture.tcp)
         save(directory / "run.json", meta)
     return meta
 

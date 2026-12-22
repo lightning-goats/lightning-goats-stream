@@ -4,24 +4,39 @@ import json
 import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import camera
 from canary import variants, contains
 from device import Device, PACKAGE, RunError
-from fixture import Endpoint
+from fixture import Endpoint, tcp_counters
 import lan_rules
 import lan_access
 from profile_g1 import load, validate
 
 
 class IsolationTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(socket, "TCP_INFO"), "Linux TCP_INFO")
+    def test_tcp_counters_are_optional_and_numeric_only(self):
+        connection = Mock()
+        raw = bytearray(228)
+        for offset, number in ((100, 3), (152, 18), (156, 2), (224, 4)):
+            struct.pack_into("=I", raw, offset, number)
+        connection.getsockopt.return_value = raw
+        self.assertEqual(tcp_counters(connection), {"total_retrans": 3, "data_segs_in": 18,
+                                                  "data_segs_out": 2, "rcv_ooopack": 4})
+        connection.getsockopt.return_value = raw[:128]
+        self.assertIsNone(tcp_counters(connection))
+        connection.getsockopt.side_effect = OSError
+        self.assertIsNone(tcp_counters(connection))
+
     def setUp(self):
         self.profile = {"host": "192.168.9.6", "port": 554, "user": "fake", "password": "fake-pass?@+",
                         "paths": {x: "/livestream/" + x for x in ("11", "12", "13")}}

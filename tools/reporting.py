@@ -354,6 +354,21 @@ def describe_trial(trial):
         removed = [str(rule["port"]) for rule in trial["runtime_rules"] if rule.get("removed")]
         if removed:
             lines += ["", "Verified removal of paired-device TCP rules on " + ", ".join(removed) + "."]
+    if trial.get("receiver_tcp") or trial.get("fixture_tcp") or trial.get("receiver_tcp_samples"):
+        lines += ["", "### Fedora TCP observations", "",
+                  "Out-of-order receive counts cannot establish the packet loss rate or its cause. "
+                  "Retransmissions count packets sent again by Fedora. "
+                  "On an ADB tunnel these are only loopback socket counters.", "",
+                  "| Socket | Observation | Data segments in | Data segments out | Out of order | Retransmissions |",
+                  "|---|---|---:|---:|---:|---:|"]
+        entries = [(name, f"Close {n + 1}", data) for name in ("receiver", "fixture")
+                   for n, data in enumerate(trial.get(name + "_tcp") or [])]
+        entries += [("receiver", f"Sample on connection {sample['app_connection']}", sample["tcp_info"])
+                    for sample in trial.get("receiver_tcp_samples", [])]
+        for name, label, counters in entries:
+            cells = [name, label] + [text_value(counters.get(k)) for k in (
+                "data_segs_in", "data_segs_out", "rcv_ooopack", "total_retrans")]
+            lines.append("| " + " | ".join(cells) + " |")
     if trial.get("reconnections"):
         lines += ["", "### Publish timeline resets", "",
                   "This run fails continuity. Counts and rates across connections use original host arrival times. "

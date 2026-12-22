@@ -566,8 +566,11 @@ def analyze_trial(directory):
     result = {key: meta.get(key) for key in (
         "id", "source", "transport", "preview", "encode", "seconds", "warmup", "startup_seconds",
         "error", "error_location", "receiver_errors", "fixture_errors", "captures", "received", "rtsp_sessions",
-        "runtime_rules", "health"
+        "runtime_rules", "health", "receiver_tcp", "fixture_tcp"
     )}
+    snapshots = json_lines(directory / "receiver-tcp.jsonl")
+    if snapshots:
+        result["receiver_tcp_samples"] = snapshots
     result["observation"] = json.loads(observation.read_text()) if observation.exists() else None
     result["media_service"] = json.loads(service.read_text()) if service.exists() else meta.get("media_service")
     result["components"] = {k: final.get(k) for k in (
