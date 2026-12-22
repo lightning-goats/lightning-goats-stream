@@ -95,6 +95,32 @@ class ReportTests(unittest.TestCase):
                 run_g1.run_pair(True)
             manage.assert_called_once_with(close=False)
 
+    def test_camera_intervals_precede_analysis_and_interrupt_still_finalizes(self):
+        for abort in (False, True):
+            with tempfile.TemporaryDirectory() as temp, patch.object(run_g1, "ROOT", Path(temp)), \
+                    patch.object(run_g1, "EVIDENCE", Path(temp)), \
+                    patch("run_g1.Device") as device, patch("run_g1.Clip"), patch("run_g1.challenge", return_value={}), \
+                    patch("run_g1.inspect_tracks", return_value=[{"track": "12"}, {"track": "11"}]), \
+                    patch("run_g1.collect") as collect, patch("analyze.summarize") as analyze, \
+                    patch("builtins.print"):
+                device.return_value.info = {}
+                device.return_value.install.return_value = "same"
+                history = []
+
+                def record(*args, **kwargs):
+                    history.append(args[3])
+                    if abort and args[3] == "D":
+                        raise KeyboardInterrupt
+                    return {}
+
+                collect.side_effect = record
+                analyze.side_effect = lambda out, final: history.append("final" if final else "decode")
+                args = run_g1.SimpleNamespace(suite="qualification", profile="instar-private",
+                                              transport="lan", temporary_firewall=False)
+                session, _ = run_g1._session(args, {"apk_sha256": "same"})
+                self.assertEqual(history, ["C", "D", "final"])
+                self.assertEqual(session.get("error"), "KeyboardInterrupt" if abort else None)
+
     def test_transport_failure_before_first_frame_leaves_path_unverified(self):
         error = "rtsp/ConnectException"
         row = {"id": "A", "transport": "lan", "error": error, "received": 0,

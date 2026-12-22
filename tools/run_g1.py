@@ -421,7 +421,10 @@ def _session(args, prepared=None):
                 print(name, result["error"], flush=True)
                 if name in ("smoke", "A") and not result.get("received"):
                     break
-            summarize(out, final=False)
+            # Collect both camera intervals consecutively before the long
+            # offline frame-by-frame analysis. Finalization also runs on abort.
+            if args.suite != "qualification":
+                summarize(out, final=False)
     except (RunError, OSError, KeyboardInterrupt) as error:
         summary["error"] = str(error) if isinstance(error, RunError) else type(error).__name__
         print(summary["error"], flush=True)
