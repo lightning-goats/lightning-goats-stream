@@ -17,6 +17,7 @@ from canary import variants, contains
 from device import Device, RunError
 from fixture import Endpoint
 import lan_rules
+import lan_access
 from profile_g1 import load, validate
 
 
@@ -163,3 +164,45 @@ class FirewallTests(unittest.TestCase):
         with patch("lan_rules.subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "denied")):
             with self.assertRaises(RunError):
                 lan_rules._call("--query-rich-rule=fake", query=True)
+
+    def test_operator_prompt_elevates_only_exact_runtime_commands(self):
+        calls = []
+        rules = set()
+        def mock_command(args):
+            calls.append(args)
+            self.assertEqual(args[:4], ["/usr/bin/sudo", "--", "/usr/bin/firewall-cmd",
+                                       "--zone=FedoraWorkstation"])
+            verb, rule = args[4].split("=", 1)
+            self.assertIn(rule, [lan_rules.rule_text(self.host, self.peer, port) for port in (18554, 21935)])
+            if verb == "--add-rich-rule":
+                self.assertEqual(args[5:], ["--timeout=10800"])
+                rules.add(rule)
+            elif verb == "--remove-rich-rule":
+                self.assertEqual(len(args), 5)
+                rules.remove(rule)
+            else:
+                self.fail(verb)
+            return subprocess.CompletedProcess(args, 0)
+
+        def present(arg, query):
+            self.assertTrue(query)
+            return arg.split("=", 1)[1] in rules
+
+        with tempfile.TemporaryDirectory() as d, patch.object(lan_access, "LEASE", Path(d) / "lease"), \
+                patch("lan_access.Device"), patch("lan_access.route", return_value=(self.host, self.peer)), \
+                patch("lan_access._check_zone"), patch("lan_access.os.geteuid", return_value=1000), \
+                patch("lan_access.sys.stdin.isatty", return_value=True), patch("builtins.print"), \
+                patch("lan_access._call", side_effect=present), \
+                patch("lan_access.subprocess.run", side_effect=mock_command):
+            preexisting = lan_rules.rule_text(self.host, self.peer, 18554)
+            rules.add(preexisting)
+            old_mask = os.umask(0o077)
+            try:
+                lan_access.manage(False)
+                self.assertEqual(len(rules), 2)
+                self.assertNotIn(self.peer, lan_access.LEASE.read_text())
+                lan_access.manage(True)
+            finally:
+                os.umask(old_mask)
+            self.assertEqual(rules, {preexisting})
+            self.assertEqual(len(calls), 2)

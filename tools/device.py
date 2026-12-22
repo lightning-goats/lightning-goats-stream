@@ -95,6 +95,34 @@ class Device:
             section.append(line)
         return sorted(name for name in names if name and any(name in line for line in section))
 
+    def health_start(self):
+        # Keep process identity and the device clock local to this collector.
+        pid = self.shell("pidof", PACKAGE)
+        epoch = self.shell("date", "+%s")
+        if not pid.isdecimal() or not epoch.isdecimal():
+            raise RunError("Cannot sample the G1 process")
+        return pid, int(epoch)
+
+    def health_end(self, initial):
+        pid, since = initial
+        current = self.shell("pidof", PACKAGE)
+        result = {"same_process": current == pid, "anrs": None, "crashes": None}
+        # Only matching event names and times leave Android. Do not retrieve
+        # unrelated logs, crash text, arguments, stack traces or credentials.
+        try:
+            rows = self.shell("logcat -b events -d -v epoch -s am_anr:I am_crash:I | "
+                              "grep -F '" + PACKAGE + "' | cut -c 1-160 | "
+                              "sed -nE 's/^ *([0-9]+)\\.[0-9]+.* (am_anr|am_crash) *:.*/\\1 \\2/p'",
+                              timeout=10)
+            if "error" in rows.lower() or "denied" in rows.lower() or "not found" in rows.lower():
+                return result
+            events = [line.split()[1] for line in rows.splitlines()
+                      if re.fullmatch(r"[0-9]+ (am_anr|am_crash)", line) and int(line.split()[0]) >= since]
+            result.update(anrs=events.count("am_anr"), crashes=events.count("am_crash"))
+        except RunError:
+            pass
+        return result
+
     @contextmanager
     def control(self):
         power = self.shell("dumpsys power | grep 'mWakefulness='")

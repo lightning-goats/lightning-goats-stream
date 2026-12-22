@@ -95,14 +95,17 @@ def decision(trial):
         selected = components.get("selected" + component)
         if not selected:
             missing.append(component + " identity")
-        elif selected["software"] or not selected["hardware"]:
-            failures.append("Software or unconfirmed video " + component.lower())
-        elif not selected["canonical"].lower().startswith(("omx.nvidia.", "c2.nvidia.")):
+        elif selected["software"]:
+            failures.append("Software video " + component.lower())
+        elif not selected["hardware"] or not selected["canonical"].lower().startswith(("omx.nvidia.", "c2.nvidia.")):
             missing.append("Confirmed NVIDIA " + component.lower())
         if name != "E" and counts["configured" + component] > 1:
             failures.append("Unplanned " + component.lower() + " restart")
     if trial["unexpected"]:
         failures.append("App or preview lifecycle error")
+    health = trial.get("health") or {}
+    if health.get("same_process") is False or health.get("anrs") or health.get("crashes"):
+        failures.append("G1 process replacement, ANR or crash")
     if trial.get("decode_error") or trial.get("receiver_errors") or trial.get("fixture_errors"):
         failures.append("Transport or decoding error")
     if trial["encode"]:
@@ -295,7 +298,11 @@ def describe_trial(trial):
                              [(item["test"] + " recovery (s)", item["restored_after_s"]) for item in r.get("recovery", [])])]
     r = trial["resources"]
     s = r["steady"]
+    health = trial.get("health") or {}
     lines += ["", "### Device resources", "", *table([
+        ("Same process throughout", health.get("same_process")),
+        ("G1 ANR events", health.get("anrs")), ("G1 crash events", health.get("crashes")),
+        ("Max status request RTT (ms)", trial.get("status_rtt_ms", {}).get("max")),
         ("CPU (% of one core)", s["cpu_one_core_pct"]), ("Mean PSS (MiB)", s["pss_mib"].get("mean")),
         ("Mean graphics PSS (MiB)", s["graphics_mib"].get("mean")), ("GC cycles", s["gc_count"]),
         ("Thermal levels", s["thermal_levels"] or None), ("Power (W)", s["power_w"]),
@@ -345,7 +352,7 @@ def report(session, trials, *, final):
     states = {t["decision"] for t in graded}
     ids = {t["id"] for t in graded}
     expected = {"baseline": {"A", "B-preview", "B-encode", "B-both", "E"},
-                "qualification": {"C", "D"}, "faults": {"E"}}.get(session["suite"], set())
+                "qualification": {"C", "D"}, "faults": {"E"}, "encode-only": {"B-encode"}}.get(session["suite"], set())
     if "FAIL" in states:
         status = "FAIL"
     elif not final or session.get("error") or not graded or "UNVERIFIED" in states or expected - ids:

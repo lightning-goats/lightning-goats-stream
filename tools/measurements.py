@@ -342,7 +342,7 @@ def analyze_trial(directory):
     result = {key: meta.get(key) for key in (
         "id", "source", "transport", "preview", "encode", "seconds", "warmup", "startup_seconds",
         "error", "error_location", "receiver_errors", "fixture_errors", "captures", "received", "rtsp_sessions",
-        "runtime_rules"
+        "runtime_rules", "health"
     )}
     result["observation"] = json.loads(observation.read_text()) if observation.exists() else None
     result["media_service"] = json.loads(service.read_text()) if service.exists() else meta.get("media_service")
@@ -351,14 +351,14 @@ def analyze_trial(directory):
         "audioOutput", "renderer", "gles", "previewWidth", "previewHeight", "codecDiagnostic",
         "rtspAudio", "rtspChannels", "rtspAudioRate", "parameterSets",
         "displayPresentSupported", "latchTimeSupported", "sdp", "requestedDecoder", "requestedEncoder",
-        "sourceAdjustmentUs"
+        "sourceAdjustmentUs", "supervisedUpload"
     )}
     counters = ("configuredEncoder", "configuredDecoder", "latched", "rendered", "swaps", "sentVideo", "sentAudio",
                 "missed", "repeats", "sourceGaps", "decimated", "lateDecode", "staleSlots", "previewDropped",
                 "previewSwapErrors", "previewSurfaceErrors", "telemetryLost", "publishRetries", "rtspRetries",
                 "audioDiscontinuities", "audioOverflow", "publishOverflows", "decoderOverflow", "rtpGaps",
                 "incompleteFrames", "connections", "attachments", "monitorDrops", "audioPrerollEvictions",
-                "timestampUnavailable", "frameIdUnavailable", "slowSwaps")
+                "timestampUnavailable", "frameIdUnavailable", "slowSwaps", "activityStops")
     result["counters"] = {k: final.get(k, 0) for k in counters}
     result["unexpected"] = {k: final[k] for k in (
         "previewShutdownStalled", "inputShutdownStalled", "previewError", "error", "location") if k in final}
@@ -366,6 +366,9 @@ def analyze_trial(directory):
         "model", "device", "api", "build", "abis", "process64", "ramBytes", "network",
         "lowRam", "displayWidth", "displayHeight", "refresh")}
     result["resources"] = resources(directory, meta, samples)
+    if samples:
+        result["status_rtt_ms"] = summary([s["rttNs"] / 1e6 for s in samples])
+        result["status_max_gap_ms"] = span_ms(np.asarray([s["hostNs"] for s in samples]) / 1e9)
     result["segments"] = []
     arrivals = []
     analysis = None

@@ -267,16 +267,21 @@ def collect(device, clip, out, trial, seconds, transport, *, track=None, preview
             control = stack.enter_context(device.control())
             meta["probe"] = control.call("probe")
             meta["idle_memory"] = memory(device)
+            identity = device.health_start()
             try:
                 control.call("start", **options)
                 started = True
                 observe(device, control, directory, meta, fixture, sink)
             finally:
-                if started:
-                    last = stop_session(control)
-                    last.pop("events", None)
-                    meta["final"] = last
-                    meta["released_memory"] = memory(device)
+                try:
+                    if started:
+                        last = stop_session(control)
+                        last.pop("events", None)
+                        meta["final"] = last
+                        meta["released_memory"] = memory(device)
+                finally:
+                    with suppress(RunError):
+                        meta["health"] = device.health_end(identity)
     except (OSError, ValueError, RunError) as error:
         meta["error"] = str(error) if isinstance(error, RunError) else type(error).__name__
     finally:
@@ -307,6 +312,8 @@ def trial_plan(suite, tracks):
                 ("B-encode", 600, {"preview": False}), ("B-both", 600, {}), ("E", 165, {})]
     if suite == "faults":
         return [("E", 165, {})]
+    if suite == "encode-only":
+        return [("B-encode", 600, {"preview": False})]
     if suite == "camera-smoke":
         return [("camera-smoke", 24, {"track": tracks["12"]})]
     trials = []

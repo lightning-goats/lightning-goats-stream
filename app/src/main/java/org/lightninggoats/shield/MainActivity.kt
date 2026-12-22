@@ -1,6 +1,7 @@
 package org.lightninggoats.shield
 
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.graphics.Typeface
@@ -33,6 +34,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var lastStats = Stats()
     private var control: Control? = null
     private var managed = false
+    private var supervisedUpload = false
     private var attached = true
     private var ending = false
     private val tick = object : Runnable {
@@ -111,9 +113,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun begin(config: LabConfig, byHost: Boolean): Boolean {
         if (program != null || ending) return false
         managed = byHost
+        supervisedUpload = byHost && config.fixture && config.publish && !config.preview && config.maxSeconds <= 700
         val engine = Program(config, noBackupFilesDir) { finished ->
             runOnUiThread {
                 if (finished === program) {
+                    if (supervisedUpload) stopService(Intent(this, FixtureTransfer::class.java))
+                    supervisedUpload = false
                     program = null
                     managed = false
                     ending = false
@@ -133,7 +138,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         stop.requestFocus()
         settings.visibility = View.GONE
         panel.visibility = if (attached) View.GONE else View.VISIBLE
-        engine.start()
+        if (supervisedUpload) {
+            try {
+                FixtureTransfer.launch(this, engine)
+            } catch (_: Exception) {
+                supervisedUpload = false
+                program = null
+                managed = false
+                start.isEnabled = true
+                return false
+            }
+        } else engine.start()
         return true
     }
 
@@ -210,8 +225,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (attached) program?.attach(holder.surface)
     }
     override fun surfaceDestroyed(holder: SurfaceHolder) { program?.attach(null) }
-    override fun onStop() { end(); super.onStop() }
+    override fun onStop() {
+        program?.stats?.increment("activityStops")
+        if (!supervisedUpload) end()
+        super.onStop()
+    }
     override fun onDestroy() {
+        end()
         handler.removeCallbacks(tick)
         control?.close()
         super.onDestroy()

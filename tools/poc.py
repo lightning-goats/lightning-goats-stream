@@ -51,6 +51,10 @@ def main():
     sub.add_parser("configure")
     sub.add_parser("check-transport")
     sub.add_parser("check-mux", help="Short Shield AVC-only synthetic MediaMuxer diagnostic")
+    sub.add_parser("check-controls", help="Test D-pad Start, detach, reattach and Stop in the focused debug app")
+    sub.add_parser("preview", help="Prepare the loopback source for manual Start preview")
+    access = sub.add_parser("lan-access", help="Operator-local authentication for two expiring Fedora rules")
+    access.add_argument("--close", action="store_true", help="Close only the matching rules added by this lease")
     sub.add_parser("canary")
     observe = sub.add_parser("observe", help="Record a physical TV observation during a visible trial")
     observe.add_argument("--trial", required=True, choices=("A", "C", "D"))
@@ -58,7 +62,7 @@ def main():
     observe.add_argument("--strip", default="unknown", choices=("yes", "no", "unknown"))
     run = sub.add_parser("run")
     run.add_argument("--profile", choices=("fixture", "instar-private"), required=True)
-    run.add_argument("--suite", choices=("smoke", "baseline", "faults", "camera-smoke", "qualification"), required=True)
+    run.add_argument("--suite", choices=("smoke", "baseline", "encode-only", "faults", "camera-smoke", "qualification"), required=True)
     run.add_argument("--transport", choices=("lan", "reverse"), default="lan")
     run.add_argument("--temporary-firewall", action="store_true",
                      help="Authorize temporary Shield-only firewalld rules for the duration of each LAN trial")
@@ -68,6 +72,9 @@ def main():
     args = parser.parse_args()
     if args.command == "configure":
         configure()
+    elif args.command == "lan-access":
+        from lan_access import manage
+        manage(args.close)
     elif args.command == "observe":
         from observations import record
         print(json.dumps(record(args.trial, args.state, args.strip)))
@@ -76,7 +83,7 @@ def main():
     elif args.command == "run":
         if args.temporary_firewall and args.transport != "lan":
             parser.error("--temporary-firewall is limited to the direct LAN transport")
-        if (args.profile == "fixture") != (args.suite in ("smoke", "baseline", "faults")):
+        if (args.profile == "fixture") != (args.suite in ("smoke", "baseline", "encode-only", "faults")):
             parser.error("The selected suite does not match the profile")
         from run_g1 import run
         return run(args)
@@ -89,6 +96,9 @@ def main():
     elif args.command == "check-mux":
         from check_mux import diagnose
         print(json.dumps(diagnose(), indent=2))
+    elif args.command in ("preview", "check-controls"):
+        from controls import remote
+        print(json.dumps(remote(automatic=args.command == "check-controls"), indent=2))
     elif args.command == "canary":
         from run_g1 import challenge, exclusive
         (ROOT / ".private").mkdir(exist_ok=True, mode=0o700)
