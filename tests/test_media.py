@@ -123,6 +123,28 @@ class MediaSuite(unittest.TestCase):
         self.assertFalse(result["present_time_valid"])
         self.assertEqual(result["timestamp_source"], "SurfaceFlinger ready")
 
+    def test_long_display_gap_reports_activity_without_counting_boundary_twice(self):
+        events = {
+            "p": np.array([[0, 0, 3], [15, 499000000, 500000000], [31, 1033000000, 1034000000]]),
+            "t": np.array([[0, -1, 5], [15, -1, 500000005], [31, -1, 1035000005]]),
+            "l": np.array([[31, 510000000, 999000000]]),
+            "i": np.array([[1, 0, 500000005], [2, 0, 600000000], [3, 0, 1035000005]]),
+            "e": np.array([[1, 20000000, 14]]),
+        }
+        result, _ = display_window(events, {}, [], 0, 60, {})
+        pauses = result["interruptions"]
+        self.assertEqual(pauses["over_500_ms"], 1)
+        row = pauses["longest"][0]
+        self.assertEqual(row["slots"], [15, 31])
+        self.assertEqual(row["gap_ms"], 535)
+        self.assertEqual(row["longest_texture_acquire_ms"], 489)
+        self.assertEqual((row["input_frames"], row["encoder_frames"], row["swaps"]), (2, 0, 1))
+        self.assertNotIn("input_audio", row)
+        failures, missing = [], []
+        trial = {"preview": True, "encode": False, "source": {"track": "12"}}
+        check_window({"preview": result}, trial, failures, missing)
+        self.assertEqual(failures, ["steady display gap above 500 ms"])
+
     def test_clock_skew_does_not_hide_buffer_growth(self):
         events = {"e": [(i*1000000, i*1000000000, 1000) for i in range(301)]}
         clock = [(int(i*1e9), int(i*1e9)+i*50000, 1000000) for i in range(0, 301, 30)]

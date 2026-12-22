@@ -174,6 +174,31 @@ def arrival_interruptions(events, samples, ids, arrivals, warmup, duration):
     return output
 
 
+def display_interruptions(events, slots, stamps, start_slot):
+    """Explain long gaps on one device clock. No inference about causation."""
+    gaps = np.diff(stamps)
+    indices = np.flatnonzero(gaps > 500_000_000)
+    result = {"over_500_ms": len(indices), "longest": []}
+    for i in sorted(indices, key=lambda j: gaps[j], reverse=True)[:10]:
+        left, right = stamps[i:i + 2]
+        row = {"seconds": round(float(slots[i] - start_slot) / 30, 3),
+               "slots": [int(n) for n in slots[i:i + 2]], "gap_ms": round(float(right - left) / 1e6, 3)}
+        # i, d and a are complete RTP pictures, decoder releases and input
+        # audio units. e and p are AVC dequeue and completed TV swaps.
+        for key, field, col in (("i", "input_frames", 2), ("d", "decoder_releases", 2),
+                                ("a", "input_audio", 2), ("e", "encoder_frames", 1),
+                                ("p", "swaps", 2)):
+            data = events.get(key)
+            if data is not None and len(data):
+                times = data[:, col]
+                row[field] = int(np.count_nonzero((times >= left) & (times < right)))
+        spans = [float(end - begin) / 1e6 for _, begin, end in events.get("l", ())
+                 if end > left and begin < right]
+        row["longest_texture_acquire_ms"] = round(max(spans), 3) if spans else None
+        result["longest"].append(row)
+    return result
+
+
 def display_window(events, surface, clock, start_slot, slots, meta):
     preview = events["p"]
     rows = preview[(preview[:, 0] >= start_slot) & (preview[:, 0] < start_slot + slots)]
@@ -218,6 +243,7 @@ def display_window(events, surface, clock, start_slot, slots, meta):
         present_time_valid=bool(valid_time),
         timestamp_source=source,
         gap_slot=int(slot[np.argmax(np.diff(stamps))]),
+        interruptions=display_interruptions(events, slot, stamps, start_slot),
     )
     if len(meta.get("source_epochs", [])) == 1 and len(clock):
         offsets, uncertainty = host_offset(clock, stamps)

@@ -2,6 +2,8 @@
 
 A private Android TV experiment for the NVIDIA SHIELD TV Pro. It takes one RTSP/TCP session, decodes H.264 or HEVC to an external GLES texture, draws the 1080p program once, and shares that result with a detachable TV preview and a hardware AVC encoder. Fedora receives and verifies the compressed AVC and AAC stream independently.
 
+The Shield performs the entire broadcast workload. Fedora supplies a moving test chart for A, B and E. The real goat camera appears during C and D. Fedora records arriving media without re-encoding and decodes a private copy to measure what a viewer would see and hear. The selected 1080p YouTube target stays fixed when testing a lighter TV preview. The operator's overlay page is reserved privately for G2. G1 uses synthetic graphics with known values and timing.
+
 **Read [the current decision and evidence index](docs/status.md) before using this build.** The debug app starts idle. The only allowed publisher is the private G1 test sink. There are no production destinations, signing services, background watchers, management servers or camera settings operations.
 
 ## Run from Fedora
@@ -67,6 +69,6 @@ For a physical observation during an active A, C or D interval, run the followin
 ## Evidence and privacy
 
 - `evidence/<UTC>-<suite>/report.md` and `report.json` contain redacted per-trial results. `report --latest` combines the two completed suites in `evidence/g1-decision.md` and `.json` only if their APK hashes and transport match.
-- The private trial folder contains arrival and telemetry logs, component/format inventory, and at most five JPEG samples from the first capture. Do not publish these folders. The receiver caps recording at 2.8 GB per trial and requires 4 GB free. It removes verified working FLVs after analysis. An interrupted or incomplete verification must be reviewed before discarding its bounded capture.
+- The private trial folder contains arrival and telemetry logs, component/format inventory, and at most five JPEG samples from the first capture. Do not publish these folders. The receiver caps recording at 2.8 GB per trial and requires 4 GB free before each trial. The camera suite collects C and D consecutively and then verifies both recordings. It removes verified working FLVs after analysis. An interrupted or incomplete verification must be reviewed before discarding its bounded capture.
 - A trial uses one random, single-use laboratory route. The publisher requires a matching RTMP handshake before it sends commands or camera data. The sink accepts only its test peer. There is no forwarding, production namespace or watcher interface. RTSP and RTMP are cleartext inside the trusted test LAN. Keep the LAN isolated.
 - See [measurement details](docs/measurements.md), [reference compatibility](docs/references.md), [licensing](docs/notices.md) and [rollback](docs/status.md#rollback).

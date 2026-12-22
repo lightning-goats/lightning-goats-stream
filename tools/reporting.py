@@ -71,8 +71,11 @@ def check_window(window, trial, failures, missing, *, timed=False):
     if trial["preview"]:
         if not preview.get("surface_fps"):
             missing.append("Display layer timestamps")
-        elif fixture and (preview["surface_fps"] < 27 or preview["surface_gap_ms"] > 500):
-            failures.append(f"{interval} display rate below 27 fps or a gap above 500 ms")
+        else:
+            if fixture and preview["surface_fps"] < 27:
+                failures.append(f"{interval} fixture display rate below 27 fps")
+            if preview["surface_gap_ms"] > 500:
+                failures.append(f"{interval} display gap above 500 ms")
         if fixture and preview.get("fixture_to_surface_ms", {}).get("p95", 0) >= 500:
             failures.append(f"{interval} preview delay p95 at least 500 ms")
 
@@ -341,6 +344,18 @@ def describe_trial(trial):
         lines += describe_window("First five measured minutes", trial["five_minutes"])
     if "steady" in trial:
         lines += describe_window("Full measured interval", trial["steady"])
+    pauses = trial.get("steady", {}).get("preview", {}).get("interruptions", {})
+    if pauses.get("over_500_ms"):
+        lines += ["", "### Display gaps above 500 ms", "",
+                  f"Total {pauses['over_500_ms']}. Up to ten longest gaps are shown. Counts refer to events "
+                  "between successive display timestamps on the Shield. Texture acquisition shows the longest "
+                  "overlapping call over 16 ms. A coincidence cannot identify the cause.", "",
+                  "| Program time (s) | Slots | Gap (ms) | Input pictures | Decoder releases | Input audio | "
+                  "AVC output | Swaps | Texture acquisition (ms) |", "|---:|---|---:|---:|---:|---:|---:|---:|---:|"]
+        for item in pauses["longest"]:
+            cells = [text_value(item.get(k)) for k in ("seconds", "slots", "gap_ms", "input_frames",
+                     "decoder_releases", "input_audio", "encoder_frames", "swaps", "longest_texture_acquire_ms")]
+            lines.append("| " + " | ".join(cells) + " |")
     gaps = trial.get("interruptions", {})
     if gaps.get("v_over_one_second") or gaps.get("a_over_one_second"):
         lines += ["", "### Receiver interruptions", "",
