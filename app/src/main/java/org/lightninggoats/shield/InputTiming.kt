@@ -64,6 +64,43 @@ internal class InputTiming {
     }
 }
 
+/**
+ * Overlapping startup timestamps must not continually reset the resampler.
+ * A 64 ms camera AU creates 2.75625 AAC packets. Clearing the partial packet
+ * every time loses 27% of the PCM and leaves the time error in place.
+ * Discard overlapping input until it catches up, preserving the partial PCM
+ * and the actual number of samples already scheduled. A forward gap starts
+ * a new epoch and must never compress the missing time out of the program.
+ */
+internal class PcmTimeline {
+    enum class Action { ACCEPT, SKIP, RESTART }
+    private var baseUs = -1L
+    private var samples = 0L
+    var correctionUs = 0L
+        private set
+
+    fun begin(mappedUs: Long): Action {
+        val input = mappedUs.coerceAtLeast(0L)
+        if (baseUs < 0L) baseUs = input
+        val delta = input - (baseUs + samples * 1_000_000L / RATE)
+        if (delta < -80_000L) return Action.SKIP
+        if (delta > 80_000L) {
+            baseUs = input
+            samples = 0
+            correctionUs = 0
+            return Action.RESTART
+        }
+        correctionUs = delta
+        return Action.ACCEPT
+    }
+
+    fun advance() { samples++ }
+    fun packetStartUs(): Long {
+        check(samples >= 1024)
+        return baseUs + (samples - 1024) * 1_000_000L / RATE
+    }
+}
+
 /** Rational sample count with a bounded correction for the input clock. */
 internal class SampleClock {
     private var phase = 0L

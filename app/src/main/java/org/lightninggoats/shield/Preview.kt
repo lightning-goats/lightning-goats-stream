@@ -67,7 +67,7 @@ internal class ProgramFrame {
     val framebuffer: Int
     var slot = 0L
     var ready = 0L
-    var consumed = 0L
+    var offeredNs = 0L
 
     init {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, WIDTH, HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, null)
@@ -81,11 +81,8 @@ internal class ProgramFrame {
     }
 
     fun begin() {
-        if (consumed != 0L) {
-            glWaitSync(consumed, 0, GL_TIMEOUT_IGNORED)
-            glDeleteSync(consumed)
-            consumed = 0L
-        }
+        // Only unread, superseded frames can retain a producer fence. All
+        // new writes run on the original producer context, in issue order.
         if (ready != 0L) {
             glDeleteSync(ready)
             ready = 0L
@@ -118,12 +115,31 @@ internal class Preview(
         }
         frame.slot = slot
         frame.ready = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+        check(frame.ready != 0L)
         glFlush()
         latest.poll()?.let {
             stats.increment("previewDropped")
             free.add(it)
         }
+        frame.offeredNs = System.nanoTime()
         latest.add(frame)
+    }
+
+    // Keep both waits on the TV worker. The encoder's command stream never
+    // contains a wait on a second context or on the display surface.
+    private fun signalled(sync: Long): Boolean = when (glClientWaitSync(sync, 0, 8_000_000L)) {
+        GL_ALREADY_SIGNALED, GL_CONDITION_SATISFIED -> true
+        GL_TIMEOUT_EXPIRED -> false
+        else -> error("TV fence query failed")
+    }
+
+    private fun stage(slot: Long, number: Int, startNs: Long): Long {
+        val now = System.nanoTime()
+        val elapsed = now - startNs
+        if (elapsed >= 8_000_000 || slot % 30 == 0L) {
+            stats.event("q,$slot,$number,$elapsed")
+        }
+        return now
     }
 
     private fun displayLoop() {
@@ -164,30 +180,59 @@ internal class Preview(
                     }
                 }
                 val frame = latest.poll(40, TimeUnit.MILLISECONDS) ?: continue
+                var reusable = true
                 try {
                     if (attached == null || !attached.isValid || attached !== surface.get()) continue
-                    glWaitSync(frame.ready, 0, GL_TIMEOUT_IGNORED)
+                    val received = stage(frame.slot, 0, frame.offeredNs)
+                    if (!signalled(frame.ready)) {
+                        stage(frame.slot, 1, received)
+                        stats.increment("previewReadyTimeout")
+                        stats.increment("previewDropped")
+                        continue
+                    }
                     glDeleteSync(frame.ready)
                     frame.ready = 0L
+                    val ready = stage(frame.slot, 1, received)
                     val w = minOf(width[0], height[0] * 16 / 9)
                     val h = minOf(height[0], width[0] * 9 / 16)
                     glClear(GL_COLOR_BUFFER_BIT)
                     glViewport((width[0] - w) / 2, (height[0] - h) / 2, w, h)
+                    reusable = false
                     blit!!.draw(frame.texture)
-                    frame.consumed = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+                    val consumed = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+                    check(consumed != 0L)
                     glFlush()
+                    val issued = stage(frame.slot, 2, ready)
+                    try {
+                        // Hold just this one frame until the TV GPU has read it.
+                        // The producer can cycle the other two even on a timeout.
+                        while (active.get()) {
+                            if (signalled(consumed)) {
+                                reusable = true
+                                break
+                            }
+                            stats.increment("previewReadTimeout")
+                        }
+                    } finally {
+                        glDeleteSync(consumed)
+                    }
+                    stage(frame.slot, 3, issued)
+                    if (!reusable) break
                     val artificialDelay = delayMs
                     if (artificialDelay > 0) {
                         stats.increment("slowSwaps")
                         Thread.sleep(artificialDelay)
                     }
+                    val pending = System.nanoTime()
                     val frameId = presentation.beforeSwap()
-                    val before = System.nanoTime()
+                    val before = stage(frame.slot, 4, pending)
                     EGLExt.eglPresentationTimeANDROID(display, window, before)
                     if (eglSwapBuffers(display, window)) {
+                        val after = System.nanoTime()
                         stats.increment("swaps")
-                        stats.event("p,${frame.slot},$before,${System.nanoTime()}")
+                        stats.event("p,${frame.slot},$before,$after")
                         presentation.record(frame.slot, frameId)
+                        stage(frame.slot, 5, after)
                     } else {
                         stats.increment("previewSwapErrors")
                         presentation.detach()
@@ -197,7 +242,8 @@ internal class Preview(
                         window = EGL_NO_SURFACE
                     }
                 } finally {
-                    free.add(frame)
+                    // Never put a possibly in-use texture back into circulation.
+                    if (reusable) free.add(frame)
                 }
             }
         } catch (e: Exception) {

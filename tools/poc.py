@@ -50,6 +50,10 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor")
     sub.add_parser("configure")
+    sub.add_parser("configure-overlay", help="Provision the private HTML page on this laptop")
+    page = sub.add_parser("camera-overlay", help="1080p camera and real HTML page, no test graphics")
+    page.add_argument("--seconds", type=int, default=120)
+    page.add_argument("--verify", action="store_true", help="Verify a bounded private encode over ADB")
     sub.add_parser("check-transport")
     sub.add_parser("check-mux", help="Short Shield AVC-only synthetic MediaMuxer diagnostic")
     sub.add_parser("check-controls", help="Test D-pad Start, detach, reattach and Stop in the focused debug app")
@@ -76,6 +80,12 @@ def main():
     args = parser.parse_args()
     if args.command == "configure":
         configure()
+    elif args.command == "configure-overlay":
+        from overlay_preview import configure_page
+        configure_page()
+    elif args.command == "camera-overlay":
+        from overlay_preview import preview
+        return preview(args.seconds, args.verify)
     elif args.command == "lan-access":
         from lan_access import manage
         manage(args.close)

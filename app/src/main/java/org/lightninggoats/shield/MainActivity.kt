@@ -1,10 +1,17 @@
 package org.lightninggoats.shield
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,7 +28,11 @@ import android.widget.TextView
 import org.json.JSONObject
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
+    private val idleLabel = "  G1  •  TV ONLY  "
     private lateinit var screen: SurfaceView
+    private lateinit var browserHost: BrowserHost
+    private lateinit var signature: LinearLayout
+    private lateinit var sourceLabel: TextView
     private lateinit var status: TextView
     private lateinit var panel: LinearLayout
     private lateinit var settings: TextView
@@ -29,17 +40,32 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var stop: Button
     private lateinit var preview: Button
     private lateinit var sound: Button
+    private lateinit var profileAction: Button
+    private lateinit var vault: ProfileVault
+    private var cameraInUse: LabConfig? = null
     private val handler = Handler(Looper.getMainLooper())
     private var program: Program? = null
     private var lastStats = Stats()
     private var control: Control? = null
     private var managed = false
+    private var fixtureControl = false
     private var supervisedUpload = false
+    private var wifiHint: WifiManager.WifiLock? = null
+    private var watchingWifi = false
+    private val wifiObserver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            // Timing only. Never request scans, fetch results or inspect networks.
+            if (watchingWifi && intent.action == WifiManager.SCAN_RESULTS_AVAILABLE_ACTION) {
+                lastStats.put("wifiScanSignalNs", System.nanoTime())
+                lastStats.increment("wifiScanSignals")
+            }
+        }
+    }
     private var attached = true
     private var ending = false
     private val tick = object : Runnable {
         override fun run() {
-            if (program != null) status.text = lastStats.label()
+            if (program != null && panel.isShown) status.text = lastStats.label()
             handler.postDelayed(this, 1000)
         }
     }
@@ -54,30 +80,34 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        vault = ProfileVault(noBackupFilesDir, "camera")
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(8, 24, 29)) }
         screen = SurfaceView(this)
-        // Lighter TV buffer only. The shared program and encoder stay at 1080p.
-        screen.holder.setFixedSize(1280, 720)
+        // A fixed 1080p surface avoids allocating a 4K TV framebuffer.
+        screen.holder.setFixedSize(WIDTH, HEIGHT)
         screen.holder.addCallback(this)
         root.addView(screen, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         // This signature is in the Android window only. The receiver scans every frame for it.
-        val signature = LinearLayout(this)
+        browserHost = BrowserHost(this)
+        root.addView(browserHost, FrameLayout.LayoutParams(WIDTH, HEIGHT))
+        signature = LinearLayout(this)
         repeat(4) { n ->
             val block = View(this)
             block.setBackgroundColor(if (n % 2 == 0) Color.MAGENTA else Color.CYAN)
             signature.addView(block, LinearLayout.LayoutParams(dp(32), dp(32)))
         }
-        signature.addView(textView("  G1  •  TV ONLY  ", 15f).apply {
+        sourceLabel = textView(idleLabel, 15f).apply {
             setBackgroundColor(Color.rgb(8, 24, 29))
             gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(-2, dp(32)))
+        }
+        signature.addView(sourceLabel, LinearLayout.LayoutParams(-2, dp(32)))
         root.addView(signature, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(36), dp(12), dp(36), dp(22))
             setBackgroundColor(Color.argb(242, 8, 24, 29))
         }
-        panel.addView(textView("Lightning Goats   /   Private lab", 22f, Color.rgb(255, 197, 78)).apply {
+        panel.addView(textView("Lightning Goats   /   Studio", 22f, Color.rgb(255, 197, 78)).apply {
             typeface = Typeface.DEFAULT_BOLD
         })
         status = textView("Idle   •   Fixture preview   •   Publishing off", 15f)
@@ -96,43 +126,171 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             buttons.addView(widget, LinearLayout.LayoutParams(0, dp(58), 1f))
             return widget
         }
-        start = button("Start preview") { begin(LabConfig(JSONObject()), false) }
+        start = button("Start preview") { manualPreview() }
         stop = button("Stop") { end() }
         preview = button("Detach preview") { setPreview(!attached) }
         sound = button("Unmute TV") { setMute(program?.muted?.get() != true) }
         button("Settings") { showSettings(settings.visibility != View.VISIBLE) }
+        profileAction = button("Save camera") { confirmProfile() }
         panel.addView(buttons)
         root.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
+        refreshProfile()
         start.requestFocus()
         handler.post(tick)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-            control = Control(::command) { if (managed) end() }.also { it.start() }
+            control = Control(::command) {
+                if (managed) end()
+                if (fixtureControl) {
+                    fixtureControl = false
+                    refreshProfile()
+                }
+            }.also { it.start() }
         }
+    }
+
+    private fun refreshProfile() {
+        val saved = vault.exists && !fixtureControl
+        start.text = if (saved) "Camera preview" else "Test preview"
+        val canSave = cameraInUse != null && managed && !ending
+        profileAction.visibility = if (canSave || (saved && program == null)) View.VISIBLE else View.GONE
+        profileAction.text = when {
+            !canSave -> "Forget camera"
+            saved -> "Update camera"
+            else -> "Save camera"
+        }
+        if (program == null) {
+            signature.visibility = if (saved) View.GONE else View.VISIBLE
+            status.text = if (saved) "Camera ready   •   1080p + HTML   •   Off air"
+                          else "No camera saved   •   Private test   •   Off air"
+        }
+    }
+
+    private fun manualPreview() {
+        if (program != null) return
+        if (fixtureControl || !vault.exists) {
+            begin(LabConfig(JSONObject()), false)
+            return
+        }
+        try {
+            val plain = vault.read()
+            val config = try { StationProfile.preview(plain) } finally { plain.fill(0) }
+            begin(config, false)
+        } catch (_: Exception) {
+            status.setText(R.string.camera_unavailable)
+        }
+    }
+
+    private fun confirmProfile() {
+        val current = cameraInUse
+        if (current != null && !managed || current == null && (program != null || !vault.exists)) return
+        val dialog = AlertDialog.Builder(this).apply {
+            if (current != null) {
+                setTitle("Remember this camera on the Shield?")
+                setMessage("Save the camera login and overlay address in encrypted, app-only storage. " +
+                    "The remote can then start a private camera preview without the laptop. Publishing stays off.")
+            } else {
+                setTitle("Forget the camera on this Shield?")
+                setMessage("Remove the saved camera login and overlay address from this app. " +
+                    "The laptop profile and camera are unchanged.")
+            }
+            setNegativeButton("Cancel", null)
+            setPositiveButton(if (current != null) "Save on this TV" else "Forget") { _, _ ->
+                if (cameraInUse === current) {
+                    try {
+                        if (current != null) {
+                            val plain = StationProfile.serialize(current)
+                            try { vault.write(plain) } finally { plain.fill(0) }
+                        } else vault.clear()
+                        refreshProfile()
+                        android.widget.Toast.makeText(this@MainActivity,
+                            if (current != null) "Camera saved" else "Camera forgotten",
+                            android.widget.Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {
+                        android.widget.Toast.makeText(this@MainActivity, "Could not update encrypted profile",
+                            android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }.create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
+    }
+
+    private fun requestWifiHint(config: LabConfig) {
+        if (config.camera.isLoopbackAddress && config.sink.isLoopbackAddress) return
+        try {
+            val network = getSystemService(ConnectivityManager::class.java)
+            val active = network.getNetworkCapabilities(network.activeNetwork)
+            if (active?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return
+            watchingWifi = runCatching {
+                registerReceiver(wifiObserver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION))
+            }.isSuccess
+            lastStats.put("wifiObserver", watchingWifi)
+            val manager = applicationContext.getSystemService(WifiManager::class.java)
+            val lock = manager.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "LightningGoats:G1")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            wifiHint = lock
+            // isHeld confirms the request. The radio may not support the hint.
+            lastStats.put("wifiHintHeld", lock.isHeld)
+        } catch (_: RuntimeException) {
+            lastStats.put("wifiHintHeld", false)
+        }
+    }
+
+    private fun releaseWifiHint() {
+        if (watchingWifi) {
+            val removed = runCatching { unregisterReceiver(wifiObserver) }.isSuccess
+            watchingWifi = !removed
+            lastStats.put("wifiObserverRemoved", removed)
+        }
+        val lock = wifiHint ?: return
+        val released = runCatching {
+            if (lock.isHeld) lock.release()
+            !lock.isHeld
+        }.getOrDefault(false)
+        if (released) wifiHint = null
+        lastStats.put("wifiHintReleased", released)
     }
 
     private fun begin(config: LabConfig, byHost: Boolean): Boolean {
         if (program != null || ending) return false
+        releaseWifiHint()
+        if (wifiHint != null || watchingWifi) return false
         managed = byHost
         supervisedUpload = byHost && config.fixture && config.publish && !config.preview && config.maxSeconds <= 700
-        val engine = Program(config, noBackupFilesDir) { finished ->
+        val engine = Program(config, noBackupFilesDir, browserHost) { finished ->
             runOnUiThread {
                 if (finished === program) {
+                    releaseWifiHint()
                     if (supervisedUpload) stopService(Intent(this, FixtureTransfer::class.java))
                     supervisedUpload = false
+                    preview.isEnabled = true
+                    sound.isEnabled = true
                     program = null
+                    cameraInUse = null
                     managed = false
                     ending = false
                     start.isEnabled = true
                     screen.keepScreenOn = false
+                    sourceLabel.text = idleLabel
+                    signature.visibility = View.VISIBLE
                     panel.visibility = View.VISIBLE
-                    status.text = lastStats.label(stopped = true)
+                    refreshProfile()
+                    if (lastStats.hasError()) status.text = lastStats.label(stopped = true)
                     start.requestFocus()
                 }
             }
         }
         program = engine
+        cameraInUse = config.takeIf { !it.fixture && it.overlay != null }
+        refreshProfile()
         lastStats = engine.stats
+        requestWifiHint(config)
+        signature.visibility = if (config.overlay == null) View.VISIBLE else View.GONE
+        sourceLabel.text = if (config.fixture) "  G1  •  TV ONLY  •  Test pattern  "
+                           else "  G1  •  TV ONLY  •  Camera  "
         setPreview(config.preview)
         setMute(true)
         start.isEnabled = false
@@ -142,10 +300,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (supervisedUpload) {
             try {
                 FixtureTransfer.launch(this, engine)
+                // Protect the matched encode-only measurement when the TV
+                // wakes. The operator can still stop the test at any point.
+                preview.isEnabled = false
+                sound.isEnabled = false
             } catch (_: Exception) {
+                releaseWifiHint()
                 supervisedUpload = false
                 program = null
                 managed = false
+                sourceLabel.text = idleLabel
                 start.isEnabled = true
                 return false
             }
@@ -160,6 +324,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun setPreview(enabled: Boolean) {
+        if (enabled && supervisedUpload) return
         attached = enabled
         screen.keepScreenOn = enabled && program != null
         if (!enabled) program?.attach(null)
@@ -183,10 +348,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val ok = JSONObject().put("ok", true)
         return when (request.getString("cmd")) {
             "probe" -> Capabilities.report(this).put("ok", true)
+            "testControls" -> {
+                if (program != null) return ok.put("ok", false)
+                fixtureControl = true
+                refreshProfile()
+                start.requestFocus()
+                ok
+            }
             "start" -> ok.put("ok", begin(LabConfig(request), true))
             "status" -> lastStats.sample().apply {
                 put("ok", true)
                 put("running", program != null)
+                put("cameraSaved", vault.exists)
                 put("preview", attached && screen.holder.surface.isValid)
                 put("muted", program?.muted?.get() ?: true)
                 put("settingsVisible", panel.isShown && settings.isShown)
@@ -209,6 +382,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (panel.visibility != View.VISIBLE && keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)) {
+            if (program != null) status.text = lastStats.label()
             panel.visibility = View.VISIBLE
             stop.requestFocus()
             return true
@@ -227,11 +401,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
     override fun surfaceDestroyed(holder: SurfaceHolder) { program?.attach(null) }
     override fun onStop() {
+        releaseWifiHint()
         program?.stats?.increment("activityStops")
         if (!supervisedUpload) end()
         super.onStop()
     }
     override fun onDestroy() {
+        releaseWifiHint()
         end()
         handler.removeCallbacks(tick)
         control?.close()

@@ -108,7 +108,7 @@ private fun qrTexture(text: String): Int {
 }
 
 /** One static glyph atlas. Program motion and numeric text are composed in GLES. */
-private fun atlasTexture(): Int {
+private fun atlasTexture(fixture: Boolean): Int {
     val bitmap = Bitmap.createBitmap(512, 256, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -121,14 +121,18 @@ private fun atlasTexture(): Int {
     }
     canvas.drawText("PRIVATE TEST", 12f, 102f, paint)
     canvas.drawText("FEED DEMO", 12f, 166f, paint)
-    canvas.drawText("GOAT CAM", 12f, 230f, paint)
+    canvas.drawText(if (fixture) "TEST CHART" else "GOAT CAM", 12f, 230f, paint)
     val texture = texture(GL_TEXTURE_2D)
     GLUtils.texImage2D(GL_TEXTURE_2D, 0, bitmap, 0)
     bitmap.recycle()
     return texture
 }
 
-internal class Scene {
+internal interface Composition {
+    fun draw(source: Int, matrix: FloatArray, slot: Long, ratio: Float)
+}
+
+internal class Scene(fixture: Boolean) : Composition {
     private val quad = Quad(COMPOSITE)
     private val transform = quad.uniform("transform")
     private val counter = quad.uniform("slot")
@@ -137,9 +141,9 @@ internal class Scene {
     private val qr = quad.uniform("qr")
     private val atlas = quad.uniform("atlas")
     private val codes = intArrayOf(qrTexture("SHIELD-G1-A"), qrTexture("SHIELD-G1-B"))
-    private val glyphs = atlasTexture()
+    private val glyphs = atlasTexture(fixture)
 
-    fun draw(source: Int, matrix: FloatArray, slot: Long, ratio: Float) {
+    override fun draw(source: Int, matrix: FloatArray, slot: Long, ratio: Float) {
         glViewport(0, 0, WIDTH, HEIGHT)
         glUseProgram(quad.program)
         glUniformMatrix4fv(transform, 1, false, matrix, 0)

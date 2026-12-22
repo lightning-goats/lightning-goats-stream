@@ -12,7 +12,6 @@ import java.nio.ByteOrder
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 
 /** PCM is tapped before the optional local AudioTrack. Never request microphone access. */
 internal class Audio(
@@ -28,8 +27,7 @@ internal class Audio(
     private var speaker: AudioTrack? = null
     private var sampleRate = track.rate
     private var channels = track.channels
-    private var baseUs = -1L
-    private var samples = 0L
+    private val outputTime = PcmTimeline()
     private val sampleClock = SampleClock()
     private val pcm = ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN)
     private val decoded = MediaCodec.BufferInfo()
@@ -171,17 +169,19 @@ internal class Audio(
     private var previousRight = 0
 
     private fun consume(data: ByteBuffer, ptsUs: Long) {
-        val expected = baseUs + samples * 1_000_000 / RATE
-        val mappedUs = ptsUs + timing.adjustmentUs
-        val correction = if (baseUs < 0 || abs(expected - mappedUs) > 80_000) {
-            if (baseUs >= 0) stats.increment("audioDiscontinuities")
-            pcm.clear()
-            sampleClock.reset()
-            baseUs = maxOf(mappedUs, if (baseUs < 0) 0 else expected)
-            samples = 0
-            0L
-        } else mappedUs - expected
-        sampleClock.prepare(sampleRate, correction)
+        when (outputTime.begin(ptsUs + timing.adjustmentUs)) {
+            PcmTimeline.Action.SKIP -> {
+                stats.increment("audioOverlapDrops")
+                return
+            }
+            PcmTimeline.Action.RESTART -> {
+                stats.increment("audioDiscontinuities")
+                pcm.clear()
+                sampleClock.reset()
+            }
+            PcmTimeline.Action.ACCEPT -> Unit
+        }
+        sampleClock.prepare(sampleRate, outputTime.correctionUs)
         // Rational linear interpolation with the remainder carried across packet boundaries.
         while (data.hasRemaining()) {
             val left = sample(data).toInt()
@@ -192,9 +192,9 @@ internal class Audio(
                 val denominator = sampleClock.fractionDenominator
                 pcm.putShort((left + (previousLeft - left) * phase / denominator).toShort())
                 pcm.putShort((right + (previousRight - right) * phase / denominator).toShort())
-                samples++
+                outputTime.advance()
                 if (!pcm.hasRemaining()) {
-                    val stamp = baseUs + (samples - 1024) * 1_000_000 / RATE
+                    val stamp = outputTime.packetStartUs()
                     encoder?.let { submit(it, pcm.array(), stamp, ::drainEncoder) }
                     monitor(pcm.array())
                     stats.increment("pcmSamples", 1024)

@@ -1,6 +1,7 @@
 package org.lightninggoats.shield
 
 import android.media.MediaFormat
+import android.os.ParcelFileDescriptor
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -94,10 +95,23 @@ private fun DataOutputStream.u24(number: Int) {
 
 /** Intentionally interoperates only with tools/receiver.py. No arbitrary destination URL. */
 private class LabConnection(private val config: LabConfig) : Closeable {
+    private external fun tcpInfo(fd: Int, values: LongArray): Boolean
+    private val counters = runCatching { System.loadLibrary("g1_present"); LongArray(7) }.getOrNull()
     private val socket = Socket()
     private lateinit var input: DataInputStream
     private lateinit var output: DataOutputStream
     private var chunk = 128
+
+    fun observeSend(stats: Stats, connection: Int, slot: Long) {
+        val values = counters ?: return
+        if (socket.isClosed) return
+        // API 29+ duplicates this FD. Close the short-lived copy before
+        // the next write. Failure to read telemetry must not reset a stream.
+        val available = runCatching {
+            ParcelFileDescriptor.fromSocket(socket).use { tcpInfo(it.fd, values) }
+        }.getOrDefault(false)
+        if (available) stats.event("k,$slot,$connection,${values.joinToString(",")}")
+    }
 
     fun open() {
         socket.soTimeout = 3500
@@ -215,12 +229,29 @@ private class LabConnection(private val config: LabConfig) : Closeable {
     }
 }
 
-internal class Packet(val video: Boolean, val bytes: ByteArray, val ptsUs: Long, val key: Boolean)
+internal class Packet(
+    val video: Boolean, val bytes: ByteArray, val ptsUs: Long, val key: Boolean,
+    val queuedNs: Long = System.nanoTime()
+) {
+    fun expired(nowNs: Long) = nowNs - queuedNs > 2_000_000_000L
+}
+
+// About 73 packets/s at 30 Hz AVC + 44.1 kHz AAC. A short Wi-Fi stall must
+// not force a new GOP. Also check wall age when the input rate drops.
+internal class SendQueue {
+    companion object { const val LIMIT = 160 }
+    private val pending = ArrayBlockingQueue<Packet>(LIMIT)
+    val size get() = pending.size
+    fun offer(packet: Packet): Boolean =
+        pending.peek()?.expired(packet.queuedNs) != true && pending.offer(packet)
+    fun poll(): Packet? = pending.poll(200, TimeUnit.MILLISECONDS)
+    fun clear() = pending.clear()
+}
 
 internal class Publisher(
     private val config: LabConfig, private val stats: Stats, private val sync: () -> Unit
 ) : Closeable {
-    private val packets = ArrayBlockingQueue<Packet>(90)
+    private val packets = SendQueue()
     private val active = AtomicBoolean(true)
     private val requestReset = AtomicBoolean()
     @Volatile private var video: ByteArray? = null
@@ -231,6 +262,7 @@ internal class Publisher(
 
     fun start(hasAudio: Boolean) {
         needsAudio = hasAudio
+        stats.put("sendQueueLimit", SendQueue.LIMIT)
         worker.start()
     }
 
@@ -240,13 +272,15 @@ internal class Publisher(
     }
 
     fun offer(packet: Packet) {
-        if (!packets.offer(packet)) {
-            stats.increment("publishOverflows")
-            packets.clear()
-            requestReset.set(true)
-            connection?.close()
-        }
-        stats.put("sendQueue", packets.size)
+        if (!packets.offer(packet)) overflow()
+        val depth = packets.size
+        stats.put("sendQueue", depth)
+        stats.maximum("sendQueueHighWater", depth)
+    }
+
+    private fun overflow() {
+        stats.increment("publishOverflows")
+        reset()
     }
 
     fun reset() {
@@ -257,6 +291,7 @@ internal class Publisher(
 
     private fun send() {
         var backoff = 350L
+        var number = 0
         while (active.get()) {
             val link = LabConnection(config)
             connection = link
@@ -264,12 +299,17 @@ internal class Publisher(
             try {
                 stats.put("publish", "Connecting to G1")
                 link.open()
+                number++
                 stats.increment("connections")
                 if (backoff != 350L || video != null) sync()
                 var origin = -1L
                 val bufferedAudio = ArrayDeque<Packet>()
                 while (active.get() && !requestReset.get()) {
-                    val packet = packets.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                    val packet = packets.poll() ?: continue
+                    if (packet.expired(System.nanoTime())) {
+                        overflow()
+                        break
+                    }
                     if (!packet.video) {
                         // Audio is decoded ahead of the scheduled video presentation.
                         // Preserve preroll and interleave it against actual video PTS.
@@ -287,16 +327,27 @@ internal class Publisher(
                         stats.put("publish", "Sending to G1")
                     }
                     if (packet.ptsUs < origin) continue
-                    while (bufferedAudio.isNotEmpty() && bufferedAudio.first().ptsUs <= packet.ptsUs) {
-                        val sample = bufferedAudio.removeFirst()
-                        if (sample.ptsUs >= origin) {
-                            link.sample(sample, ((sample.ptsUs - origin + 500) / 1000).toInt())
-                            stats.increment("sentAudio")
+                    val before = System.nanoTime()
+                    try {
+                        while (bufferedAudio.isNotEmpty() && bufferedAudio.first().ptsUs <= packet.ptsUs) {
+                            val sample = bufferedAudio.removeFirst()
+                            if (sample.ptsUs >= origin) {
+                                link.sample(sample, ((sample.ptsUs - origin + 500) / 1000).toInt())
+                                stats.increment("sentAudio")
+                            }
+                        }
+                        stats.put("interleaveQueue", bufferedAudio.size)
+                        link.sample(packet, ((packet.ptsUs - origin + 500) / 1000).toInt())
+                        stats.increment("sentVideo")
+                    } finally {
+                        // Include failed calls. A socket write can block through a reset.
+                        val after = System.nanoTime()
+                        val slot = (packet.ptsUs * FPS + 500_000L) / 1_000_000L
+                        if (after - before >= 50_000_000L || slot % 30 == 0L) {
+                            stats.event("n,$slot,$before,$after")
+                            link.observeSend(stats, number, slot)
                         }
                     }
-                    stats.put("interleaveQueue", bufferedAudio.size)
-                    link.sample(packet, ((packet.ptsUs - origin + 500) / 1000).toInt())
-                    stats.increment("sentVideo")
                     if (packet.ptsUs - origin > 3_000_000L) backoff = 350
                 }
             } catch (exception: Exception) {

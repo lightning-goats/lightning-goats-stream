@@ -29,6 +29,8 @@ internal class LabConfig(json: JSONObject) {
     val user = json.optString("user")
     val password = json.optString("password")
     val preview = json.optBoolean("preview", true)
+    val overlay = if (json.has("overlay")) OverlayOrigin(json.getString("overlay"), fixture) else null
+    val checkCodes = json.optBoolean("checkCodes")
     val encode = json.optBoolean("encode", false)
     val sink = privateIp(json.optString("sink", "127.0.0.1"), true)
     val sinkPort = json.optInt("sinkPort")
@@ -43,8 +45,10 @@ internal class LabConfig(json: JSONObject) {
     init {
         require(port in 1..65535 && path.matches(Regex("""/[a-zA-Z0-9_/-]{1,96}""")) && !path.contains("//"))
         require(!fixture || (port == LAB_PORT && path == "/fixture" && camera == sink))
-        require(maxSeconds in 1..4200 && width in 160..3840 && height in 120..2160)
+        val maximum = if (!fixture && !encode && overlay != null) 43200 else 4200
+        require(maxSeconds in 1..maximum && width in 160..3840 && height in 120..2160)
         require(!localMux || (encode && maxSeconds <= 150))
+        require(!checkCodes || (overlay != null && publish && sink.isLoopbackAddress))
         require(user.length <= 256 && password.length <= 256)
         require((user + password).none { it.isISOControl() })
         if (publish) {
@@ -80,6 +84,12 @@ internal class Stats {
         data.put(name, data.optLong(name) + count)
     }
 
+    @Synchronized fun maximum(name: String, value: Int) {
+        if (value > data.optInt(name, -1)) data.put(name, value)
+    }
+
+    @Synchronized fun hasError() = data.has("error")
+
     @Synchronized fun event(message: String) {
         if (log.size >= 1500) {
             log.removeFirst()
@@ -107,6 +117,11 @@ internal class Stats {
     }
 
     @Synchronized fun label(stopped: Boolean = false): String {
+        if (data.optString("scene") == "html" && !data.has("error")) {
+            val overlay = if (data.optBoolean("overlaySynchronized")) "HTML connected" else "Waiting for HTML"
+            return "Camera   •   1080p   •   $overlay   •   " +
+                if (data.has("sentVideo")) "Private verification" else "Preview only"
+        }
         val heading = when {
             data.has("error") -> "Stopped   •   " + data.optString("error") + "   •   "
             stopped -> "Stopped   •   "

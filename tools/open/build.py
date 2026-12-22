@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 root = Path(__file__).resolve().parents[2]
@@ -45,9 +46,17 @@ def build():
     manifest = manifest.replace("<application ", '<application android:debuggable="true" ')
     (work / "AndroidManifest.xml").write_text(manifest)
     run(["./aapt2", "compile", "--dir", src / "res", "-o", "resources.zip"])
-    run(["./aapt2", "link", "-I", framework, "--manifest", "AndroidManifest.xml", "-A", src / "assets",
-         "--min-sdk-version", "29", "--target-sdk-version", "35", "--version-code", "11",
-         "--version-name", "1.1-g1", "resources.zip", "-o", "unsigned.apk"])
+    with tempfile.TemporaryDirectory(dir=work) as temp:
+        generated = Path(temp)
+        run(["./aapt2", "link", "-I", framework, "--manifest", "AndroidManifest.xml", "-A", src / "assets",
+             "--min-sdk-version", "29", "--target-sdk-version", "35", "--version-code", "11",
+             "--java", generated, "--custom-package", "org.lightninggoats.shield",
+             "--version-name", "1.1-studio", "resources.zip", "-o", "unsigned.apk"])
+        run([java_bin / "javac", "-d", generated, generated / "org/lightninggoats/shield/R.java"])
+        with zipfile.ZipFile(work / "resources.jar", "w") as jar:
+            for entry in generated.rglob("*.class"):
+                jar.write(entry, entry.relative_to(generated))
+    libraries.append(str(work / "resources.jar"))
     files = sorted((src / "java").rglob("*.kt"))
     run(java + ["org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-jvm-target", "17", "-no-stdlib",
                 "-no-reflect", "-classpath", os.pathsep.join([str(framework), *libraries]),

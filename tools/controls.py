@@ -60,13 +60,15 @@ def remote(*, automatic):
         device.install()
         with Fixture("127.0.0.1", "127.0.0.1", Clip()) as fixture, device.reverse(SOURCE_PORT, fixture.port), \
                 device.control() as control:
+            # Never open a saved camera when exercising the synthetic D-pad workflow.
+            control.call("testControls")
             if automatic:
                 result = exercise(device, control, fixture)
                 result["apk_sha256"] = hashlib.sha256(APK.read_bytes()).hexdigest()
                 result["utc"] = datetime.now(timezone.utc).isoformat()
                 save(EVIDENCE / "remote-controls.json", result)
                 return result
-            print("Select Start preview on the Shield in the next two minutes. Center opens controls. "
+            print("Select Test preview on the Shield in the next two minutes. Center opens controls. "
                   "Select Stop to finish. This is a synthetic preview with publishing disarmed.", flush=True)
             wait(control, lambda s: s["running"], seconds=120)
             final = wait(control, lambda s: not s["running"], seconds=615)

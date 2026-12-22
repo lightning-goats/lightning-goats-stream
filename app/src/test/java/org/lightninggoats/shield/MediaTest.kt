@@ -6,6 +6,58 @@ import org.junit.Test
 import java.nio.ByteBuffer
 
 class MediaTest {
+    @Test fun repeatedAudioPrerollDoesNotDiscardPartialPacketsForever() {
+        val time = PcmTimeline()
+        val clock = SampleClock()
+        val stamps = mutableListOf<Long>()
+        var skipped = 0
+        var samples = 0
+        for (n in -4 until 1640) {
+            when (time.begin((n * 64_000L).coerceAtLeast(0))) {
+                PcmTimeline.Action.SKIP -> { skipped++; continue }
+                PcmTimeline.Action.RESTART -> fail("Startup overlap must not advance time")
+                else -> Unit
+            }
+            clock.prepare(16_000, time.correctionUs)
+            repeat(1024) {
+                clock.input()
+                while (clock.next()) {
+                    time.advance()
+                    if (++samples % 1024 == 0) stamps += time.packetStartUs()
+                }
+            }
+        }
+        assertEquals(3, skipped)
+        assertTrue(stamps.size in 4518..4526)
+        assertTrue(stamps.zipWithNext().all { (a, b) -> b - a in 23_219L..23_220L })
+    }
+
+    @Test fun genuineForwardAudioGapIsReportedAtTheNewTimestamp() {
+        val time = PcmTimeline()
+        assertEquals(PcmTimeline.Action.ACCEPT, time.begin(0))
+        repeat(1500) { time.advance() }
+        assertEquals(PcmTimeline.Action.RESTART, time.begin(240_000))
+        repeat(1024) { time.advance() }
+        assertEquals(240_000L, time.packetStartUs())
+    }
+
+    @Test fun sendQueueBoundsTimeAndCountIndependentlyOfPresentationTime() {
+        val queue = SendQueue()
+        fun sample(ns: Long) = Packet(true, byteArrayOf(1), 0L, false, ns)
+        val first = sample(7L)
+        assertTrue(queue.offer(first))
+        assertTrue(queue.offer(sample(2_000_000_007L)))
+        assertFalse(first.expired(2_000_000_007L))
+        assertFalse(queue.offer(sample(2_000_000_008L)))
+        assertTrue(queue.poll()!!.expired(2_000_000_008L))
+        queue.clear()
+        repeat(SendQueue.LIMIT) { assertTrue(queue.offer(sample(it.toLong()))) }
+        assertEquals(SendQueue.LIMIT, queue.size)
+        assertFalse(queue.offer(sample(500L)))
+        queue.clear()
+        assertTrue(queue.offer(sample(600L)))
+    }
+
     private val sdp = """
         v=0
         m=audio 0 RTP/AVP 97

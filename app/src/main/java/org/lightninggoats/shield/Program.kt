@@ -16,7 +16,8 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.LockSupport
 
 internal class Program(
-    private val config: LabConfig, private val directory: File, private val completed: (Program) -> Unit
+    private val config: LabConfig, private val directory: File,
+    private val browserHost: BrowserHost, private val completed: (Program) -> Unit
 ) {
     val stats = Stats()
     val muted = AtomicBoolean(true)
@@ -110,6 +111,7 @@ internal class Program(
         var egl: EglOwner? = null
         var inputSurface: Surface? = null
         var sourceTexture: SurfaceTexture? = null
+        var overlay: HtmlLayer? = null
         var encoded = EGL_NO_SURFACE
         var network: Thread? = null
         val callbackThread = HandlerThread("G1-Frames").apply { start() }
@@ -121,9 +123,17 @@ internal class Program(
             stats.put("playoutLeadUs", timeline.leadUs)
             stats.put("renderer", glGetString(GL_RENDERER))
             stats.put("extensions", eglQueryString(egl.display, EGL_EXTENSIONS))
+            val serverWait = LongArray(1)
+            glGetInteger64v(GL_MAX_SERVER_WAIT_TIMEOUT, serverWait, 0)
+            if (glGetError() == GL_NO_ERROR) stats.put("serverWaitLimitNs", serverWait[0])
             stage = "scene"
             val image = texture(GL_TEXTURE_EXTERNAL_OES, true)
-            val scene = Scene()
+            val scene: Composition = config.overlay?.let {
+                val page = HtmlLayer(browserHost, it, stats, config.checkCodes)
+                overlay = page
+                HtmlScene(page)
+            } ?: Scene(config.fixture)
+            stats.put("scene", if (overlay == null) "test" else "html")
             val blit = Quad()
             check(glGetError() == GL_NO_ERROR)
             val tv = Preview(egl, surface, stats)
@@ -168,10 +178,14 @@ internal class Program(
                 if (!running.get()) break
                 val wake = System.nanoTime()
                 val count = callbacks.getAndSet(0)
+                var acquired = wake
+                var transformed = wake
                 if (count > 0) {
                     sourceTexture.updateTexImage()
+                    acquired = System.nanoTime()
                     sourceTexture.getTransformMatrix(matrix)
-                    lastImage = System.nanoTime()
+                    transformed = System.nanoTime()
+                    lastImage = transformed
                     if (count > 1) stats.increment("decimated", (count - 1).toLong())
                     stats.increment("latched")
                 }
@@ -182,6 +196,9 @@ internal class Program(
                 if (lastSlot >= 0 && slot > lastSlot + 1) stats.increment("missed", slot - lastSlot - 1)
                 lastSlot = slot
                 if (start - wake > 16_000_000L) stats.event("l,$slot,$wake,$start")
+                if (count > 0 && (start - wake > 8_000_000L || slot % 30 == 0L)) {
+                    stats.event("g,$slot,${acquired - wake},${transformed - acquired},${start - transformed}")
+                }
                 if (!receiving || start - lastImage > 500_000_000L) {
                     stats.increment("staleSlots")
                     if (start - lastImage > 10_000_000_000L) error("Input stalled")
@@ -215,6 +232,7 @@ internal class Program(
             network?.let { LockSupport.unpark(it); it.join(4500) }
             if (network?.isAlive == true) stats.put("inputShutdownStalled", true)
             preview?.close()
+            overlay?.close()
             inputSurface?.release()
             sourceTexture?.release()
             callbackThread.quitSafely()
