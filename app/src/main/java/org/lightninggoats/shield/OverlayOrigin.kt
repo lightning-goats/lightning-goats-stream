@@ -23,6 +23,9 @@ internal class OverlayOrigin(val page: String, fixture: Boolean) {
         if (request.scheme != uri.scheme || request.rawAuthority != uri.rawAuthority || request.rawFragment != null)
             return false
         val path = request.rawPath ?: return false
+        if (path.matches(Regex("/obs-avatar/[0-9a-f]{64}"))) {
+            return request.rawQuery == null || request.rawQuery == "retry=1"
+        }
         if (request.rawQuery?.matches(Regex("v=[a-zA-Z0-9_.-]{1,80}")) == false) return false
         if (path in setOf("/overlay.css", "/overlay.js", "/vendor/qrcode.js",
                          "/overlay-data.json", "/api/v1/status")) return true

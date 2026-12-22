@@ -45,6 +45,19 @@ class OverlayOriginTest {
     private val origin = "http://10.0.0.2:8000"
     private val site = OverlayOrigin("$origin/overlay.html", false)
 
+    @Test fun onlyTheLocalPortraitProxyWithOnePubkeyAndOneRetryIsAllowed() {
+        val path = origin + "/obs-avatar/" + "a".repeat(64)
+        assertTrue(site.permits(path, false, "GET"))
+        assertTrue(site.permits(path + "?retry=1", false, "GET"))
+        assertFalse(site.permits(path, true, "GET"))
+        assertFalse(site.permits(path, false, "POST"))
+        assertFalse(site.permits(path.replace(origin, "https://example.org"), false, "GET"))
+        for (bad in listOf(path.dropLast(1), path + "0", path + "?v=1", path + "?retry=1&more=2",
+                path + "?retry=2", path + "/other", path.replace("aa", "!!"))) {
+            assertFalse(site.permits(bad, false, "GET"))
+        }
+    }
+
     @Test fun onlyApprovedPageAndReadOnlyAssets() {
         assertTrue(site.permits("$origin/overlay.html", true, "GET"))
         for (path in listOf("/images/logo.png?v=test-1", "/vendor/qrcode.js", "/overlay.css?v=15",
