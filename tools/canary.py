@@ -70,7 +70,7 @@ def verify_canary_media(directory):
         raise RunError("Authenticated media failed the independent decoder checks")
 
 
-def exercise(device, clip=None, *, lan=None):
+def exercise(device, clip=None, *, lan=None, show_fixture=True):
     clip = clip or Clip()
     user = "test-" + secrets.token_hex(9)
     password = "G1!@:/?+" + secrets.token_hex(12)
@@ -94,7 +94,7 @@ def exercise(device, clip=None, *, lan=None):
                     stack.enter_context(device.reverse(SINK_PORT, sink.port))
                 reply = control.call("start", source=addr, sink=addr, sourcePort=SOURCE_PORT,
                                      sinkPort=SINK_PORT, route=sink.route,
-                                     fixture=True, preview=True, encode=True, limit=18, user=user,
+                                     fixture=True, preview=show_fixture, encode=True, limit=18, user=user,
                                      password=password + ("!" if denied else ""))
                 checked.append(reply)
                 deadline = time.monotonic() + 12

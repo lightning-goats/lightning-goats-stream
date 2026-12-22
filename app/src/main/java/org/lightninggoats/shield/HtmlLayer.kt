@@ -53,7 +53,8 @@ internal class HtmlLayer(
     private var browser: WebView? = null
     private var latched = 0L
     @Volatile private var healthy = 0L
-    @Volatile private var pending = false
+    private val pending = AtomicBoolean()
+    @Volatile private var attached = false
     @Volatile private var closed = false
     private var started = 0L
     private var reloadDelay = 2000L
@@ -112,7 +113,7 @@ internal class HtmlLayer(
             host.addView(page, FrameLayout.LayoutParams(WIDTH, HEIGHT))
             page.loadUrl(origin.page)
             main.postDelayed(::inspect, 300)
-            main.postDelayed(::paint, 100)
+            attached = true
         } catch (_: RuntimeException) {
             restart("browser")
         }
@@ -152,37 +153,44 @@ internal class HtmlLayer(
     }
 
     private fun paint() {
-        val page = browser ?: return
-        if (closed) return
-        if (!pending && page.width == WIDTH && page.height == HEIGHT && page.isAttachedToWindow) {
-            pending = true
-            val before = System.nanoTime()
-            try {
-                val canvas = output.lockHardwareCanvas()
-                try {
-                    canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                    page.draw(canvas)
-                } finally {
-                    output.unlockCanvasAndPost(canvas)
-                }
-                stats.increment("overlayPaints")
-                stats.maximum("overlayPaintMaxMs", ((System.nanoTime() - before) / 1_000_000).toInt())
-            } catch (_: Exception) {
-                pending = false
-                restart("paint")
-                return
-            }
+        val page = browser
+        if (closed || page == null || !page.isAttachedToWindow || page.width != WIDTH || page.height != HEIGHT) {
+            pending.set(false)
+            return
         }
-        main.postDelayed(::paint, 66)
+        try {
+            val before = System.nanoTime()
+            val canvas = output.lockHardwareCanvas()
+            try {
+                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                page.draw(canvas)
+            } finally {
+                output.unlockCanvasAndPost(canvas)
+            }
+            stats.increment("overlayPaints")
+            stats.maximum("overlayPaintMaxMs", ((System.nanoTime() - before) / 1_000_000).toInt())
+        } catch (_: Exception) {
+            pending.set(false)
+            restart("paint")
+        }
     }
+
+    private val paintNext = Runnable { paint() }
 
     fun latch(): Boolean {
         if (arrived.getAndSet(false)) {
             source.updateTexImage()
             source.getTransformMatrix(transform)
             latched = System.nanoTime()
-            pending = false
+            pending.set(false)
             stats.increment("overlayLatches")
+        } else if (latched != 0L) {
+            stats.increment("overlayRepeats")
+        }
+        // Request one fresh browser frame for the next program slot. A delayed
+        // UI thread never queues old page states or blocks the GL thread.
+        if (!closed && attached && pending.compareAndSet(false, true)) {
+            if (!main.post(paintNext)) pending.set(false)
         }
         val now = System.nanoTime()
         val shown = healthy != 0L && now - healthy < 4_000_000_000L && latched != 0L && now - latched < 2_000_000_000L
@@ -191,7 +199,9 @@ internal class HtmlLayer(
     }
 
     private fun dispose() {
+        attached = false
         main.removeCallbacksAndMessages(null)
+        pending.set(false)
         healthy = 0
         lastProof = 0
         browser?.let {

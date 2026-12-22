@@ -56,13 +56,13 @@ def build():
     return {"apk_sha256": digest, "build": method}
 
 
-def challenge(device, clip, transport="reverse", temporary_firewall=False):
+def challenge(device, clip, transport="reverse", temporary_firewall=False, *, show_fixture=True):
     audit = []
     lan = route(device, transport) if transport == "lan" else None
     with ExitStack() as stack:
         if temporary_firewall and lan:
             stack.enter_context(temporary(*lan, (SOURCE_PORT, SINK_PORT), 60, audit))
-        result = exercise(device, clip, lan=lan)
+        result = exercise(device, clip, lan=lan, show_fixture=show_fixture)
     result["transport"] = transport
     result["runtime_rules"] = audit
     result["apk_sha256"] = device.verified_apk()

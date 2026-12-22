@@ -10,10 +10,16 @@ import qrcode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from device import RunError
+from check_scroll import displacement
 from overlay_preview import codes_in, continuous_aac, page_url, preview, summary, validate_page
 
 
 class OverlayTests(unittest.TestCase):
+    def test_cost_comparison_detects_stationary_and_advancing_text(self):
+        line = np.random.default_rng(1).random(400)
+        for step in (0, 3, 6, 7, 10, 13, 16):
+            self.assertEqual(displacement(line, np.roll(line, -step)), step)
+
     def test_detects_aac_clock_resets_despite_decodable_packets(self):
         def timeline(*times):
             return [(1.5, t, 376, False) for t in times]

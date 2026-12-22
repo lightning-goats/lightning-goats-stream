@@ -28,7 +28,7 @@ STATUS = ("running", "scene", "source", "rendered", "swaps", "sentVideo", "sentA
           "rtspRetries", "publishRetries", "overlayReads", "overlayDenied", "overlayDocument", "overlayQr",
           "overlaySynchronized", "overlayCashu", "overlayViewport1080", "overlayScriptErrors",
           "overlayReadErrors", "overlayRestarts", "overlayErrorStage", "overlayPaints", "overlayLatches",
-          "overlayPaintMaxMs", "htmlFrames", "missed", "repeats", "thermal", "wifiHintHeld",
+          "overlayPaintMaxMs", "overlayRepeats", "htmlFrames", "missed", "repeats", "thermal", "wifiHintHeld",
           "audioOverlapDrops", "audioDiscontinuities", "audioOverflow", "adtsUnits", "pcmSamples",
           "audioPrerollEvictions", "rtpGaps", "rtspAudioRate", "rtspChannels", "cameraSaved",
           "wifiHintReleased", "wifiObserverRemoved", "error")
@@ -99,7 +99,7 @@ def prepare_device(device):
         pass
     installed = device.install()
     print("Checking the installed APK with disposable credentials", flush=True)
-    challenge(device, None)
+    challenge(device, None, show_fixture=False)
     return installed
 
 

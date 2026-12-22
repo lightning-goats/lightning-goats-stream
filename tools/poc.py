@@ -55,6 +55,7 @@ def main():
     page.add_argument("--seconds", type=int, default=120)
     page.add_argument("--verify", action="store_true", help="Verify a bounded private encode over ADB")
     sub.add_parser("check-transport")
+    sub.add_parser("check-scroll", help="Measure scrolling text in the installed APK's private encoded video")
     sub.add_parser("check-mux", help="Short Shield AVC-only synthetic MediaMuxer diagnostic")
     sub.add_parser("check-controls", help="Test D-pad Start, detach, reattach and Stop in the focused debug app")
     sub.add_parser("preview", help="Prepare the loopback source for manual Start preview")
@@ -110,6 +111,9 @@ def main():
     elif args.command == "check-transport":
         from check_transport import check
         print(json.dumps(check(), indent=2))
+    elif args.command == "check-scroll":
+        from check_scroll import check
+        return check()
     elif args.command == "check-mux":
         from check_mux import diagnose
         print(json.dumps(diagnose(), indent=2))
