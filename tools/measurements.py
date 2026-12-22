@@ -238,6 +238,22 @@ def sender_stalls(events, samples):
             for (slot, a, b), offset in zip(slow, offsets)]
 
 
+def wifi_timing(samples, video):
+    """Time only Android completion notifications. No scan results or network names."""
+    stamps = np.unique([s["wifiScanSignalNs"] for s in samples if "wifiScanSignalNs" in s])
+    if not len(stamps):
+        return {}
+    result = {"observed": len(stamps), "interval_s": summary(np.diff(stamps) / 1e9)}
+    if len(video) > 1:
+        clock = [(s["monoNs"], s["hostNs"], s["rttNs"]) for s in samples]
+        offsets, uncertainty = host_offset(clock, stamps)
+        host = (stamps + offsets) / 1e9
+        t = np.array([row[0] for row in video])
+        result.update(clock_half_rtt_ms=uncertainty,
+                      signal_seconds_from_first_video=np.round(host - t[0], 3).tolist())
+    return result
+
+
 def arrival_interruptions(events, samples, ids, arrivals, warmup, duration):
     """Compare wire silences to the adjacent output slots, independent of clock offset."""
     video = arrivals["v"]
@@ -646,6 +662,7 @@ def analyze_trial(directory):
         "displayPresentSupported", "presentClockRejected", "latchTimeSupported", "sdp",
         "requestedDecoder", "requestedEncoder",
         "sourceAdjustmentUs", "supervisedUpload", "playoutLeadUs", "wifiHintHeld", "wifiHintReleased",
+        "wifiObserver", "wifiObserverRemoved", "wifiScanSignals",
         "sendQueueLimit", "sendQueueHighWater"
     )}
     counters = ("configuredEncoder", "configuredDecoder", "latched", "rendered", "swaps", "sentVideo", "sentAudio",
@@ -695,6 +712,7 @@ def analyze_trial(directory):
         result["elapsed"] = round(meta["end"] - meta["first"], 3)
     events = read_events(directory)
     result["sender_tcp"] = sender_counters(events)
+    result["wifi_timing"] = wifi_timing(samples, [row for batch in arrivals for row in batch["v"]])
     surface = read_surface(directory)
     clock = [(s["monoNs"], s["hostNs"], s["rttNs"]) for s in samples]
     if meta["id"] == "E":

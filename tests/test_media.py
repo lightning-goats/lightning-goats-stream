@@ -13,13 +13,23 @@ from device import RunError
 from fixture import generate, nested_adts
 from measurements import (arrival_interruptions, comparison_mode, connection_window, device_window,
                           display_window, preview_stages, read_events, receiver_latency, reconnect_records,
-                          sender_counters, trend_row, window)
+                          sender_counters, trend_row, wifi_timing, window)
 from reporting import check_window
 from run_g1 import trial_plan
 from wire import decode_qr, decoded, flash_tone, packet_summary, span_ms, TEST_CODES
 
 
 class MediaSuite(unittest.TestCase):
+    def test_passive_wifi_timing_deduplicates_late_status_replies(self):
+        samples = [{"monoNs": t * 10**9, "wifiScanSignalNs": seen * 10**9,
+                    "hostNs": (t + 102) * 10**9, "rttNs": 10**7}
+                   for t, seen in [(3, 2), (4, 2), (36, 35)]]
+        data = wifi_timing(samples, [(100,), (140,)])
+        self.assertEqual(data["signal_seconds_from_first_video"], [4, 37])
+        self.assertEqual(data["interval_s"]["mean"], 33)
+        self.assertEqual(data["observed"], 2)
+        self.assertEqual(wifi_timing([{}], []), {})
+
     def test_unplanned_reconnect_keeps_raw_pts_and_all_frames(self):
         parts = [{"ids": np.array([i, i + 1]), "sources": np.array([]), "changed": np.array([True, True]),
                   "states": [{"index": 0, "slot": i}]} for i in (0, 60)]

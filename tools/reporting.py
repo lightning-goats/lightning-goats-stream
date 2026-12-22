@@ -133,6 +133,10 @@ def decision(trial):
         failures.append("Wi-Fi latency request was not released")
     elif components.get("wifiHintHeld") and components.get("wifiHintReleased") is None:
         missing.append("Wi-Fi latency request release")
+    if components.get("wifiObserverRemoved") is False:
+        failures.append("Wi-Fi timing listener was not removed")
+    elif components.get("wifiObserver") and components.get("wifiObserverRemoved") is None:
+        missing.append("Wi-Fi timing listener removal")
     health = trial.get("health") or {}
     if health.get("same_process") is False or health.get("anrs") or health.get("crashes"):
         failures.append("G1 process replacement, ANR or crash")
@@ -433,6 +437,13 @@ def describe_trial(trial):
             ("Wi-Fi latency request held at startup", hardware.get("wifiHintHeld")),
             ("Request released", hardware.get("wifiHintReleased")),
         ]
+        if hardware.get("wifiObserver"):
+            intervals = trial.get("wifi_timing", {}).get("interval_s", {})
+            measurements += [
+                ("Passive scan completion notifications", hardware.get("wifiScanSignals") or 0),
+                ("Mean interval between observed notifications (s)", intervals.get("mean")),
+                ("Timing listener removed", hardware.get("wifiObserverRemoved")),
+            ]
         if hardware.get("sendQueueLimit"):
             measurements += [
                 ("Send queue capacity (packets)", hardware["sendQueueLimit"]),
