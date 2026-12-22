@@ -2,6 +2,8 @@ from pathlib import Path
 import io
 import sys
 import json
+import runpy
+import signal
 import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
@@ -16,6 +18,27 @@ from reporting import decision, preview_cost
 
 
 class ReportTests(unittest.TestCase):
+    def test_foreground_termination_unwinds_cli(self):
+        previous = signal.getsignal(signal.SIGTERM)
+        stopped = []
+
+        def interrupt():
+            try:
+                handler = signal.getsignal(signal.SIGTERM)
+                self.assertIs(handler, signal.default_int_handler)
+                handler(signal.SIGTERM, None)
+            finally:
+                stopped.append(True)
+
+        try:
+            with patch.object(sys, "argv", ["shield-poc", "check-transport"]), \
+                    patch("check_transport.check", side_effect=interrupt), self.assertRaises(SystemExit) as end:
+                runpy.run_path(str(run_g1.ROOT / "tools/poc.py"), run_name="__main__")
+            self.assertEqual(end.exception.code, 130)
+            self.assertEqual(stopped, [True])
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
     def test_tv_buffer_size_is_an_explicit_profile_restriction(self):
         components = {"selectedDecoder": {"hardware": True, "software": False,
                                           "canonical": "OMX.Nvidia.h264.decode"}}
@@ -178,6 +201,10 @@ class ReportTests(unittest.TestCase):
         self.assertFalse(data["profiles"]["12"]["receiver"])
         camera["segments"] = []
         self.assertIn("2560×1440 | 1280×720 | unknown", campaign.aggregate(selected)[1])
+        selected["qualification"][1]["resumed"] = [{"trial": "D", "reason": "Interrupted test"}]
+        partial, note = campaign.aggregate(selected)
+        self.assertIn("Collection restart · D", note)
+        self.assertEqual(partial["resumed"][0]["reason"], "Interrupted test")
 
     def test_latest_completed_run_and_sibling_links(self):
         with tempfile.TemporaryDirectory() as directory:

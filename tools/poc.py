@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -115,7 +116,12 @@ def main():
 
 
 if __name__ == "__main__":
+    # A terminated foreground collector must still unwind its device and
+    # receiver contexts, just like an operator stopping it with Ctrl+C.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
     except RunError as exc:
         sys.exit(str(exc))

@@ -100,8 +100,12 @@ def aggregate(sessions):
         lines.append(f"| {key} · track {track} | {dimensions(source)} | {dimensions(tv)} | "
                      f"{dimensions(wire)} | {measured} | **{decisions[key]}** |")
     lines += ["", "Each profile decision requires A, the three B intervals, E and the relevant camera "
-              "interval on the same APK and transport. A missing interval cannot qualify a profile.",
-              "", "## Independent camera measurements", "",
+              "interval on the same APK and transport. A missing interval cannot qualify a profile."]
+    for _, session in sessions.values():
+        for restart in session.get("resumed", []):
+            profile.setdefault("resumed", []).append(restart)
+            lines += ["", f"**Collection restart · {restart['trial']}**  {restart['reason']}"]
+    lines += ["", "## Independent camera measurements", "",
               "Formats come from the first received segment. Rates and key intervals exclude warm-up. "
               "Decode totals and packet checks include every segment and the warm-up.", "",
               "| Track | Video | kb/s | Audio | kb/s | Median / max key interval (s) | Max arrival gap (ms) | "

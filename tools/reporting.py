@@ -483,6 +483,8 @@ def report(session, trials, *, final):
              "", f"Debug APK SHA-256 `{session.get('apk_sha256', 'unknown')}`."]
     if session.get("installed_sha256_verified"):
         lines += ["", "The SHA-256 of the installed G1 package matched the local APK."]
+    for restart in session.get("resumed", []):
+        lines += ["", f"**Collection restart · {restart['trial']}**  {restart['reason']}"]
     if session.get("error"):
         lines += ["", "Collection stopped. " + session["error"] + "."]
     if expected - ids:
