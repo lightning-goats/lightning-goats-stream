@@ -1,0 +1,367 @@
+"""Correlate the device clock, display layer, RTP source and independent RTMP evidence."""
+import csv
+import json
+
+import numpy as np
+
+from wire import (TEST_CODES, flash_tone, packet_summary, percent, span_ms, verify_capture)
+
+
+def json_lines(path):
+    if not path.is_file():
+        return []
+    with path.open() as fp:
+        return [json.loads(line) for line in fp if line.strip()]
+
+
+def rate(stamps):
+    if len(stamps) < 2 or stamps[-1] <= stamps[0]:
+        return None
+    return round((len(stamps) - 1) / float(stamps[-1] - stamps[0]), 4)
+
+
+def summary(values):
+    if len(values) == 0:
+        return {}
+    return {"mean": round(float(np.mean(values)), 3), "p95": percent(values),
+            "max": round(float(np.max(values)), 3)}
+
+
+def read_events(directory):
+    groups = {"i": [], "e": [], "p": [], "r": [], "l": [], "t": []}
+    event_file = directory / "events.csv"
+    if event_file.exists():
+        with event_file.open() as fp:
+            for row in csv.reader(fp):
+                groups[row[0]].append(tuple(map(int, row[1:])))
+    return {k: np.asarray(v, dtype=np.int64).reshape(-1, 4 if k == "r" else 3)
+            for k, v in groups.items()}
+
+
+def read_surface(directory):
+    path = directory / "surface.csv"
+    if not path.is_file():
+        return {}
+    with path.open() as fp:
+        return {int(desired): (int(actual), int(ready)) for desired, actual, ready in csv.reader(fp)}
+
+
+def cpu_percent(samples):
+    if len(samples) < 2:
+        return None
+    first, last = samples[0], samples[-1]
+    return round(100 * (last["cpuMs"] - first["cpuMs"]) /
+                 max(1, last["elapsedMs"] - first["elapsedMs"]), 2)
+
+
+def resource_window(samples, memory):
+    queues = ("sendQueue", "videoQueue", "audioQueue", "interleaveQueue")
+    values = {key: summary([s[key] for s in samples if key in s]) for key in queues}
+    gc = [int(s["gc"]) for s in samples if s.get("gc") is not None]
+    severe = 0.0
+    since = None
+    for state in samples:
+        if (state.get("thermal") or 0) >= 3:
+            if since is None:
+                since = state["elapsedMs"]
+            severe = max(severe, (state["elapsedMs"] - since) / 1000)
+        else:
+            since = None
+    return {
+        "cpu_one_core_pct": cpu_percent(samples), "samples": len(samples),
+        "pss_mib": summary([s["pssKb"] / 1024 for s in memory if "pssKb" in s]),
+        "graphics_mib": summary([s["graphicsKb"] / 1024 for s in memory if "graphicsKb" in s]),
+        "native_mib": summary([s["nativeBytes"] / 1048576 for s in samples if "nativeBytes" in s]),
+        "java_mib": summary([s["javaBytes"] / 1048576 for s in samples if "javaBytes" in s]),
+        "gc_count": gc[-1] - gc[0] if gc else None, "queues": values,
+        "thermal_levels": sorted({s["thermal"] for s in samples if s.get("thermal") is not None}),
+        "continuous_severe_seconds": round(severe, 1), "power_w": None,
+    }
+
+
+def resources(directory, meta, samples):
+    memory = json_lines(directory / "memory.jsonl")
+    first = meta.get("first", 0)
+    start = meta["warmup"]
+    end = start + meta["seconds"]
+
+    def window(left, right):
+        return resource_window([s for s in samples if left <= s["hostNs"]/1e9 - first < right],
+                               [m for m in memory if left <= m["at"] < right])
+
+    result = {"steady": window(start, end), "idle_kb": meta.get("idle_memory"),
+              "released_kb": meta.get("released_memory"), "warmup": window(0, start)}
+    if meta["seconds"] >= 1200:
+        result["first_10m"] = window(start, start + 600)
+        result["last_10m"] = window(end - 600, end)
+        first_window, last_window = result["first_10m"], result["last_10m"]
+        for key in ("pss_mib", "graphics_mib", "java_mib", "native_mib"):
+            if first_window[key] and last_window[key]:
+                result[key + "_change"] = round(last_window[key]["mean"] - first_window[key]["mean"], 2)
+        result["queue_mean_change"] = {
+            k: round(last_window["queues"][k]["mean"] - first_window["queues"][k]["mean"], 2)
+            for k, value in first_window["queues"].items() if value and last_window["queues"].get(k)
+        }
+    return result
+
+
+def host_offset(clock, stamps):
+    """Midpoint of the lowest-latency ADB sample in each 30s bucket."""
+    best = {}
+    for t, host, rtt in clock:
+        bucket = t // 30_000_000_000
+        if bucket not in best or rtt < best[bucket][2]:
+            best[bucket] = (t, host, rtt)
+    device, host, rtt = np.asarray(sorted(best.values())).T
+    return np.interp(stamps, device, host - device), percent(rtt / 2e6)
+
+
+def receiver_latency(events, clock, ids, video):
+    # Independent arrival log minus the same program frame's encoder output
+    # event, synchronized by ADB, so oscillator differences do not look like
+    # accumulating RTMP latency. Always keep raw arrival vs PTS separately.
+    if not clock or len(video) != len(ids):
+        return {}
+    enc = {round(pts * 30 / 1e6): stamp for pts, stamp, _ in events["e"]}
+    pairs = [(enc[i], row[0]) for i, row in zip(ids, video) if i in enc]
+    if len(pairs) < 2:
+        return {}
+    device, host = np.asarray(pairs).T
+    offsets, uncertainty = host_offset(clock, device)
+    delays = (host * 1e9 - device - offsets) / 1e6
+    width = min(1800, max(1, len(pairs) // 5))
+    trend = np.median(delays[-width:]) - np.median(delays[:width])
+    return {"paired_frames": len(pairs), "encode_to_receiver_ms": summary(delays),
+            "clock_half_rtt_ms": uncertainty, "offset_change_ms": round(float(offsets[-1] - offsets[0]) / 1e6, 2),
+            "delay_change_ms": round(float(trend), 2)}
+
+
+def display_window(events, surface, clock, start_slot, slots, meta):
+    preview = events["p"]
+    rows = preview[(preview[:, 0] >= start_slot) & (preview[:, 0] < start_slot + slots)]
+    matched = [(int(slot), *surface[stamp], int(stamp))
+               for slot, stamp, _ in rows if stamp in surface]
+    result = {"submitted": len(rows), "swap_ms": summary((rows[:, 2] - rows[:, 1]) / 1e6),
+              "submitted_fps": round(len(rows) * 30 / slots, 4),
+              "matched_surface_frames": len(matched)}
+    # A frame ID connects each queried EGL display event to the actual slot.
+    # Explicit invalid/pending events never count as presented frames.
+    by_slot = {int(n): int(requested) for n, requested, _ in rows}
+    egl = [(n, actual, latch) for n, actual, latch in events["t"] if n in by_slot]
+    present = [(n, t) for n, t, latch in egl if t >= by_slot[n] and (latch <= 0 or t >= latch)]
+    latched = [(n, latch) for n, _, latch in egl if latch >= by_slot[n]]
+    result.update(egl_queries=len(egl), egl_valid_present=len(present), egl_latches=len(latched),
+                  egl_early_present=sum(int(0 < t < by_slot[n]) for n, t, _ in egl))
+    best = []
+    if len(matched) >= 2:
+        slot, actual, ready, requested = np.asarray(matched).T
+        valid_time = np.mean(actual >= requested) >= .99
+        result.update(distinct_actual_fps=round(len(np.unique(actual)) * 30 / slots, 4),
+                      actual_gap_ms=span_ms(np.unique(actual) / 1e9),
+                      actual_before_request=int(np.count_nonzero(actual < requested)))
+        if valid_time:
+            best = list(zip(slot[actual >= requested], actual[actual >= requested]))
+            source = "SurfaceFlinger actual"
+        else:
+            best = list(zip(slot, ready))
+            source = "SurfaceFlinger ready"
+    else:
+        valid_time = False
+    if not valid_time and len(latched) >= 2:
+        best, source = latched, "EGL compositor latch"
+    if len(present) >= 2 and result["egl_early_present"] <= len(egl) * .01:
+        best, source, valid_time = present, "EGL display present", True
+    if len(best) < 2:
+        return result, set()
+    slot, stamps = np.asarray(best).T
+    distinct = np.unique(stamps)
+    result.update(
+        surface_fps=round(len(distinct) * 30 / slots, 4), surface_gap_ms=span_ms(distinct / 1e9),
+        present_time_valid=bool(valid_time),
+        timestamp_source=source,
+        gap_slot=int(slot[np.argmax(np.diff(stamps))]),
+    )
+    if len(meta.get("source_epochs", [])) == 1 and len(clock):
+        offsets, uncertainty = host_offset(clock, stamps)
+        source_for_slot = {int(i): stamp for i, stamp, _, _ in events["r"]}
+        delays = [(stamp + offset - source_for_slot[i]) / 1e6 - meta["source_epochs"][0] * 1000
+                  for stamp, offset, i in zip(stamps, offsets, slot) if i in source_for_slot]
+        result.update(fixture_to_surface_ms=summary(delays), clock_half_rtt_ms=uncertainty,
+                      refresh_period_ms=round(1000 / meta["probe"]["refresh"], 2))
+    return result, set(slot.tolist())
+
+
+def device_window(events, start_slot, slots):
+    result = {}
+    render = events["r"]
+    render = render[(render[:, 0] >= start_slot) & (render[:, 0] < start_slot + slots)]
+    if not len(render):
+        return result
+    duration = slots / 30
+    times = render[:, 2] / 1e9
+    misses = slots - len(np.unique(render[:, 0]))
+    result.update(program=len(render), render_ms=summary((render[:, 3] - render[:, 2]) / 1e6),
+                  missing_scheduled=misses, missed_pct=round(100 * misses / slots, 5),
+                  distinct_texture_fps=round(len(np.unique(render[:, 1])) / duration, 4),
+                  repeated_textures=int(np.count_nonzero(np.diff(render[:, 1]) == 0)),
+                  max_render_gap_ms=span_ms(times))
+    incoming = events["i"]
+    incoming = incoming[(incoming[:, 2] >= render[0, 2]) & (incoming[:, 2] <= render[-1, 2])]
+    if len(incoming) > 1:
+        result["input_rate"] = rate(incoming[:, 0] / 1e6)
+        result["input_arrival_rate"] = rate(incoming[:, 2] / 1e9)
+        result["max_input_gap_ms"] = span_ms(incoming[:, 2] / 1e9)
+        result["input_pts_interval_ms"] = summary(np.diff(incoming[:, 0]) / 1000)
+    encoded = {round(pts * 30 / 1e6): stamp for pts, stamp, _ in events["e"]}
+    result["encode_ms"] = summary([(encoded[slot] - start) / 1e6
+                                   for slot, _, start, _ in render if slot in encoded])
+    result["slow_latches_ms"] = summary([(end - start) / 1e6 for slot, start, end in events["l"]
+                                          if start_slot <= slot < start_slot + slots])
+    return result
+
+
+def window(meta, events, surface, clock, analysis, arrival, left, seconds):
+    slots = int(seconds * 30)
+    origin = 0
+    if analysis and analysis["frames"]:
+        origin = int(analysis["ids"][0])
+    start_slot = origin + int(30 * left)
+    result = {"seconds": seconds, "expected_slots": slots, "device": device_window(events, start_slot, slots)}
+    observed = set()
+    if meta["preview"]:
+        result["preview"], observed = display_window(events, surface, clock, start_slot, slots, meta)
+    if not arrival or not analysis or not analysis["frames"]:
+        return result
+    left_ms = left * 1000
+    end_ms = (left + seconds) * 1000
+    video = [row for row in arrival["v"] if left_ms <= row[1] < end_ms]
+    audio = [row for row in arrival["a"] if left_ms <= row[1] < end_ms]
+    result["video"] = packet_summary(video)
+    result["audio"] = packet_summary(audio)
+    pts = analysis["stamps"]
+    pick = (pts >= left) & (pts < left + seconds)
+    ids = analysis["ids"][pick]
+    if not len(ids):
+        return result
+    result["receiver_latency"] = receiver_latency(events, clock, ids, video)
+    legal = ids[(ids >= start_slot) & (ids < start_slot + slots)]
+    valid = len(np.unique(legal))
+    result.update(distinct_program=valid, missing_slots=slots - valid,
+                  missed_pct=round(100 * (slots - valid) / slots, 5),
+                  backward_or_repeated=int(np.count_nonzero(np.diff(ids) <= 0)),
+                  media_slots_per_second=round(valid / seconds, 4))
+    if len(analysis["sources"]):
+        sources = analysis["sources"][pick]
+        steps = np.diff(sources) % 512
+        result.update(source_id_repeats=int(np.count_nonzero(steps == 0)),
+                      source_id_jumps=int(np.count_nonzero(steps > 1)),
+                      source_unique_fps=round((1 + np.count_nonzero(steps)) / seconds, 4),
+                      av=flash_tone(analysis["flashes"], analysis["tones"], left, left + seconds))
+    if len(analysis["changed"]):
+        result["camera_motion_proxy_fps"] = round(int(analysis["changed"][pick].sum()) / seconds, 4)
+    states = [s for s in analysis["states"] if pick[s["index"]] and s["slot"] in observed and
+              s["qr"] == TEST_CODES[(s["slot"] // 150) % 2] and s["dot"] and s["bar"] and
+              s["feed"] == (s["slot"] % 150 < 60)]
+    result["matches"] = len(states)
+    result["matched_qrs"] = sorted({s["qr"] for s in states})
+    result["matched_animations"] = sorted({s["feed"] for s in states})
+    if states:
+        selected = {int(x) for x in np.linspace(0, len(states) - 1, min(len(states), 5))}
+        for item in ("qr", "feed"):
+            for value in set(s[item] for s in states):
+                if not any(states[i][item] == value for i in selected):
+                    selected.add(next(i for i, s in enumerate(states) if s[item] == value))
+        result["states"] = [states[i] for i in sorted(selected)]
+    return result
+
+
+def faults(directory, meta, all_arrivals):
+    actions = json_lines(directory / "actions.jsonl")
+    start = meta["first"]
+    arrivals = np.array(sorted(row[0] - start for data in all_arrivals for row in data["v"]))
+    if not len(arrivals):
+        return {}
+    result = {"detach_count": sum(e["command"] == "preview" and not e["enabled"] for e in actions),
+              "attach_count": sum(e["command"] == "preview" and e["enabled"] for e in actions),
+              "settings": any(e["command"] == "settings" and e["enabled"] for e in actions),
+              "mute_toggles": sum(e["command"] == "mute" for e in actions),
+              "slow_injected": any(e["command"] == "slow" and e["ms"] > 0 for e in actions),
+              "rtsp_sessions": meta.get("rtsp_sessions"), "publisher_sessions": len(all_arrivals)}
+    cuts = [a for a in actions if a["command"].startswith("interrupt_")]
+    before = cuts[0]["at"] if cuts else 80
+    result["max_ui_gap_ms"] = span_ms(arrivals[arrivals < before])
+    result["ui_frame_rate"] = rate(arrivals[arrivals < before])
+    result["recovery"] = []
+    for event in cuts:
+        after = event["at"] + 4
+        future = arrivals[arrivals >= after]
+        result["recovery"].append({"test": event["command"],
+                                   "outage_at_s": round(event["at"], 2),
+                                   "restored_after_s": round(float(future[0] - after), 3) if len(future) else None})
+    return result
+
+
+def analyze_trial(directory):
+    meta = json.loads((directory / "run.json").read_text())
+    final = meta.get("final", {})
+    samples = json_lines(directory / "samples.jsonl")
+    observation = directory / "observation.json"
+    service = directory / "media_service.json"
+    result = {key: meta.get(key) for key in (
+        "id", "source", "transport", "preview", "encode", "seconds", "warmup", "startup_seconds",
+        "error", "error_location", "receiver_errors", "fixture_errors", "captures", "received", "rtsp_sessions",
+        "runtime_rules"
+    )}
+    result["observation"] = json.loads(observation.read_text()) if observation.exists() else None
+    result["media_service"] = json.loads(service.read_text()) if service.exists() else meta.get("media_service")
+    result["components"] = {k: final.get(k) for k in (
+        "selectedDecoder", "selectedEncoder", "audioEncoder", "audioDecoder", "decoded", "encoded", "audioInput",
+        "audioOutput", "renderer", "gles", "previewWidth", "previewHeight", "codecDiagnostic",
+        "rtspAudio", "rtspChannels", "rtspAudioRate", "parameterSets",
+        "displayPresentSupported", "latchTimeSupported"
+    )}
+    counters = ("configuredEncoder", "configuredDecoder", "latched", "rendered", "swaps", "sentVideo", "sentAudio",
+                "missed", "repeats", "sourceGaps", "decimated", "lateDecode", "staleSlots", "previewDropped",
+                "previewSwapErrors", "previewSurfaceErrors", "telemetryLost", "publishRetries", "rtspRetries",
+                "audioDiscontinuities", "audioOverflow", "publishOverflows", "decoderOverflow", "rtpGaps",
+                "incompleteFrames", "connections", "attachments", "monitorDrops", "audioPrerollEvictions",
+                "timestampUnavailable", "frameIdUnavailable")
+    result["counters"] = {k: final.get(k, 0) for k in counters}
+    result["unexpected"] = {k: final[k] for k in (
+        "previewShutdownStalled", "inputShutdownStalled", "previewError", "error", "location") if k in final}
+    result["device"] = {k: meta.get("probe", {}).get(k) for k in (
+        "model", "device", "api", "build", "abis", "process64", "ramBytes", "network",
+        "lowRam", "displayWidth", "displayHeight", "refresh")}
+    result["resources"] = resources(directory, meta, samples)
+    result["segments"] = []
+    arrivals = []
+    analysis = None
+    result["analyzed_all"] = True
+    for i, _ in enumerate(meta.get("captures", [])):
+        try:
+            segment, received, decoded = verify_capture(directory, i, meta)
+            result["segments"].append(segment)
+            arrivals.append(received)
+            if i == 0:
+                analysis = decoded
+            if not segment["exact_counts"]:
+                result["analyzed_all"] = False
+        except Exception as exc:
+            result["analyzed_all"] = False
+            result["decode_error"] = type(exc).__name__
+    if meta.get("first") is None:
+        return result
+    result["elapsed"] = round(meta["end"] - meta["first"], 3)
+    events = read_events(directory)
+    surface = read_surface(directory)
+    clock = [(s["monoNs"], s["hostNs"], s["rttNs"]) for s in samples]
+    if meta["id"] == "E":
+        result["faults"] = faults(directory, meta, arrivals)
+        return result
+    args = (meta, events, surface, clock, analysis, arrivals[0] if arrivals else None)
+    if meta["warmup"]:
+        result["warmup_metrics"] = window(*args, 0, meta["warmup"])
+    result["steady"] = window(*args, meta["warmup"], meta["seconds"])
+    if meta["id"] == "A":
+        result["five_minutes"] = window(*args, meta["warmup"], 300)
+    return result

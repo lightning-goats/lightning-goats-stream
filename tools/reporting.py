@@ -1,0 +1,303 @@
+"""G1 gates. Missing evidence cannot silently qualify a profile."""
+from wire import TEST_CODES
+
+
+def check_segment(segment, header, need_audio, failures):
+    v = segment["video"]
+    a = segment["audio"]
+    if not header["metadata"] or not header["avc_config"] or not header["first_idr"] or not header["headers_before_media"]:
+        failures.append("Missing metadata, configuration or initial IDR")
+    if segment["corrupt"] or segment["packet_mismatches"] or not segment["exact_counts"]:
+        failures.append("Packet, timestamp or decode mismatch")
+    if segment["markers"] != 0:
+        failures.append("TV-only marker detected")
+    if (v.get("codec_name") != "h264" or v.get("width") != 1920 or v.get("height") != 1080
+            or v.get("field_order") != "progressive" or v.get("has_b_frames") != 0
+            or v.get("color_space") != "bt709" or v.get("color_transfer") != "bt709"
+            or v.get("color_primaries") != "bt709" or v.get("color_range") != "tv"):
+        failures.append("Output differs from 1080p progressive SDR Rec.709 AVC without B-frames")
+    if need_audio and (not header["aac_config"] or a.get("codec_name") != "aac" or a.get("profile") != "LC"
+                       or a.get("channels") != 2 or a.get("sample_rate") != "44100" or not segment["decoded_audio"]):
+        failures.append("Missing or incorrect AAC-LC stereo output")
+    if not segment["decoded_video"]:
+        failures.append("No decoded video")
+    if segment["qr_mismatches"]:
+        failures.append("QR mismatch or unreadable sample")
+
+
+def check_window(window, trial, failures, missing, *, timed=False):
+    video = window.get("video", {})
+    audio = window.get("audio", {})
+    preview = window.get("preview", {})
+    fixture = trial["source"]["track"] == "fixture"
+    interval = "first 5 min" if window.get("seconds") == 300 else "steady"
+    if trial["encode"]:
+        if not video.get("media_rate"):
+            missing.append("Receiver timeline")
+            return
+        if not (29.7 <= video["media_rate"] <= 30.3 and 29.7 <= video["arrival_rate"] <= 30.3):
+            failures.append(f"{interval} video rate outside 29.7–30.3 fps")
+        if window.get("missed_pct", 100) >= .5 or window["device"].get("missed_pct", 100) >= .5:
+            failures.append(f"{interval} missed at least 0.5% of slots")
+        if window.get("backward_or_repeated"):
+            failures.append(f"{interval} repeated or backwards program IDs")
+        if video["nonincreasing"] or video["max_arrival_gap_ms"] > 1000 or video["max_pts_gap_ms"] > 1000:
+            failures.append(f"{interval} video discontinuity")
+        if video.get("longest_without_key_s", 100) > 4 or abs((video.get("key_median_s") or 0) - 2) > .2:
+            failures.append(f"{interval} keyframe cadence")
+        if trial["source"].get("audio") != "absent":
+            if (audio.get("packets", 0) < 2 or audio["nonincreasing"] or audio["max_pts_gap_ms"] > 1000
+                    or audio["max_arrival_gap_ms"] > 1000 or
+                    abs(video["last_ms"] - audio["last_ms"]) > 150 or abs(video["first_ms"] - audio["first_ms"]) > 150):
+                failures.append(f"{interval} audio discontinuity")
+        latency = window.get("receiver_latency", {})
+        trend = latency.get("delay_change_ms") if latency.get("paired_frames", 0) >= video['packets'] * .98 else None
+        if (video["arrival_delay_change_ms"] if trend is None else trend) > 150:
+            missing.append(f"Investigate {interval} receiver delay growth")
+        if fixture and not window.get("source_unique_fps"):
+            missing.append("Decoded fixture IDs")
+        if trial["preview"]:
+            if window.get("matches", 0) < 5:
+                missing.append("Five display and receiver counter matches")
+            if window.get("matched_qrs") != list(TEST_CODES) or window.get("matched_animations") != [False, True]:
+                missing.append("QR and animation changes in matched frames")
+        if fixture and timed:
+            av = window.get("av", {})
+            if not av.get("pairs") or window["seconds"] < 1800:
+                missing.append("30-minute flash and tone evidence")
+            elif av["max_abs_ms"] > 150 or av["change_ms"] > 80 or av["range_ms"] > 80:
+                failures.append("Flash/tone skew or change exceeds 150/80 ms")
+    if trial["preview"]:
+        if not preview.get("surface_fps"):
+            missing.append("Display layer timestamps")
+        elif fixture and (preview["surface_fps"] < 27 or preview["surface_gap_ms"] > 500):
+            failures.append(f"{interval} display rate below 27 fps or a gap above 500 ms")
+        if fixture and preview.get("fixture_to_surface_ms", {}).get("p95", 0) >= 500:
+            failures.append(f"{interval} preview delay p95 at least 500 ms")
+
+
+def decision(trial):
+    name = trial["id"]
+    failures = []
+    missing = []
+    limits = []
+    components = trial["components"]
+    counts = trial["counters"]
+    segments = trial["segments"]
+    if trial.get("error"):
+        if trial.get("received") or trial["error"].startswith(("encoder/", "decoder/", "egl/", "render/")):
+            failures.append(trial["error"])
+        else:
+            missing.append(trial["error"])
+    if not trial.get("elapsed") or trial["elapsed"] < trial["seconds"] + trial["warmup"] - .05:
+        missing.append("Continuous requested duration")
+    for component in (["Decoder", "Encoder"] if trial["encode"] else ["Decoder"]):
+        selected = components.get("selected" + component)
+        if not selected:
+            missing.append(component + " identity")
+        elif selected["software"] or not selected["hardware"]:
+            failures.append("Software or unconfirmed video " + component.lower())
+        elif not selected["canonical"].lower().startswith(("omx.nvidia.", "c2.nvidia.")):
+            missing.append("Confirmed NVIDIA " + component.lower())
+        if name != "E" and counts["configured" + component] > 1:
+            failures.append("Unplanned " + component.lower() + " restart")
+    if trial["unexpected"]:
+        failures.append("App or preview lifecycle error")
+    if trial.get("decode_error") or trial.get("receiver_errors") or trial.get("fixture_errors"):
+        failures.append("Transport or decoding error")
+    if trial["encode"]:
+        if not segments:
+            missing.append("Independent decode")
+        if name != "E" and len(segments) > 1:
+            failures.append("Unexpected publisher reconnect")
+        for s, header in zip(segments, trial.get("captures") or []):
+            check_segment(s, header, trial["source"].get("audio") != "absent", failures)
+    if name in ("smoke", "camera-smoke"):
+        missing.append("Short smoke only")
+    if name == "E":
+        faults = trial.get("faults", {})
+        if not (faults.get("detach_count") == faults.get("attach_count") == 10 and
+                faults.get("settings") and faults.get("mute_toggles") == 2 and faults.get("slow_injected")):
+            missing.append("Complete UI and slow preview sequence")
+        if faults.get("max_ui_gap_ms", 1001) > 1000 or not 29.7 <= (faults.get("ui_frame_rate") or 0) <= 30.3:
+            failures.append("Receiver discontinuity during local controls")
+        recovery = faults.get("recovery", [])
+        if len(recovery) != 2 or any(r["restored_after_s"] is None or r["restored_after_s"] > 30 for r in recovery):
+            failures.append("Missing or late RTSP/RTMP recovery")
+        if faults.get("rtsp_sessions") != 2 or faults.get("publisher_sessions") != 3:
+            failures.append("Unexpected duplicate or missing session")
+    elif "steady" in trial and name not in ("smoke", "camera-smoke"):
+        check_window(trial["steady"], trial, failures, missing, timed=name == "A")
+        if name == "A":
+            check_window(trial["five_minutes"], trial, failures, missing)
+        if counts["rtspRetries"] or counts["publishRetries"] or counts["publishOverflows"]:
+            failures.append("Unexpected session interruption")
+    if counts["telemetryLost"]:
+        missing.append("Complete device timing log")
+    if counts["audioOverflow"] or counts["decoderOverflow"]:
+        failures.append("Codec input queue overflow")
+    if trial["resources"]["steady"]["continuous_severe_seconds"] >= 30:
+        failures.append("Sustained severe thermal status")
+    res = trial["resources"]
+    if res.get("pss_mib_change", 0) > 8:
+        missing.append("Review rising process memory")
+    if max(res.get("queue_mean_change", {}).values(), default=0) > 3:
+        missing.append("Review queue growth")
+    if trial["preview"] and name in ("A", "C", "D"):
+        observed = trial.get("observation") or {}
+        present = trial.get("steady", {}).get("preview", {})
+        if observed.get("visible") is False:
+            failures.append("Operator reported no TV picture")
+        elif not observed.get("visible") and not present.get("present_time_valid"):
+            missing.append("Physical TV observation")
+        elif observed.get("moving_smoothly") is False:
+            failures.append("Operator observed a preview problem")
+        if not present.get("present_time_valid"):
+            limits.append("Only compositor evidence available. Physical scanout time unknown")
+    if name in ("C", "D"):
+        decoded = components.get("decoded") or {}
+        if any(decoded.get(k) != trial["source"].get(k) for k in ("width", "height")):
+            missing.append("Verified camera decode dimensions")
+        if trial["source"].get("audio") == "absent":
+            limits.append("Camera has no audio")
+    if trial["transport"] == "reverse":
+        limits.append("ADB reverse transport only")
+    if any(not (rule.get("preexisting") or rule.get("removed")) for rule in trial.get("runtime_rules") or []):
+        missing.append("Confirmation of temporary rule removal")
+    status = "FAIL" if failures else "UNVERIFIED" if missing else "CONDITIONAL" if limits else "PASS"
+    return {"decision": status, "failures": sorted(set(failures)), "missing": sorted(set(missing)), "limits": limits}
+
+
+def text_value(value):
+    if value is None:
+        return "unknown"
+    if isinstance(value, float):
+        return f"{value:.3f}".rstrip("0").rstrip(".")
+    return str(value)
+
+
+def table(rows):
+    return ["| Measurement | Result |", "|---|---:|"] + [
+        f"| {name} | {text_value(value)} |" for name, value in rows
+    ]
+
+
+def describe_window(name, window):
+    v = window.get("video", {})
+    a = window.get("audio", {})
+    d = window.get("device", {})
+    p = window.get("preview", {})
+    sync = window.get("av", {})
+    path = window.get("receiver_latency", {})
+    rows = [
+        ("Duration (s)", window["seconds"]), ("Expected program slots", window["expected_slots"]),
+        ("Source rate from RTP timestamps (fps)", d.get("input_rate")),
+        ("Distinct decoded texture timestamps/s", d.get("distinct_texture_fps")),
+        ("Repeated textures", d.get("repeated_textures")), ("Missed render slots", d.get("missing_scheduled")),
+        ("Render p95 (ms)", d.get("render_ms", {}).get("p95")), ("Start of render to AVC p95 (ms)", d.get("encode_ms", {}).get("p95")),
+    ]
+    if v:
+        rows += [
+            ("Independent AVC frames", v["packets"]), ("Arrival rate (fps)", v.get("arrival_rate")),
+            ("Media timestamp rate (fps)", v.get("media_rate")), ("Video rate (kb/s)", v.get("kbps")),
+            ("Missing program slots", window.get("missing_slots")), ("Missing slots (%)", window.get("missed_pct")),
+            ("Largest arrival gap (ms)", v.get("max_arrival_gap_ms")),
+            ("Largest PTS gap (ms)", v.get("max_pts_gap_ms")),
+            ("Median / longest key interval (s)", f"{v.get('key_median_s')} / {v.get('key_max_s')}"),
+            ("Relative arrival delay change (ms)", v.get("arrival_delay_change_ms")),
+            ("Clock offset change (ms)", path.get("offset_change_ms")),
+            ("Encoder to receiver p95 (ms)", path.get("encode_to_receiver_ms", {}).get("p95")),
+            ("Encoder to receiver delay change (ms)", path.get("delay_change_ms")),
+            ("Audio rate (kb/s)", a.get("kbps")), ("Maximum audio PTS gap (ms)", a.get("max_pts_gap_ms")),
+        ]
+        if "source_unique_fps" in window:
+            rows += [("Decoded unique fixture IDs/s", window["source_unique_fps"]),
+                     ("Repeated / skipped source IDs", f"{window['source_id_repeats']} / {window['source_id_jumps']} jumps")]
+        elif "camera_motion_proxy_fps" in window:
+            rows.append(("Independent camera motion proxy (frames/s)", window["camera_motion_proxy_fps"]))
+    if p:
+        rows += [("Submitted swaps/s", p["submitted_fps"]), ("Display timing source", p.get("timestamp_source")),
+                 ("Display layer updates/s", p.get("surface_fps")),
+                 ("Largest display gap (ms)", p.get("surface_gap_ms")), ("Swap p95 (ms)", p["swap_ms"].get("p95")),
+                 ("Fixture to display layer p95 (ms)", p.get("fixture_to_surface_ms", {}).get("p95")),
+                 ("Clock half-RTT p95 (ms)", p.get("clock_half_rtt_ms")),
+                 ("Matched counters with QR and animation", window.get("matches"))]
+    if sync:
+        rows += [("Flash/tone pairs", sync["pairs"]), ("Start / middle / end skew (ms)",
+                  " / ".join(text_value(sync.get(k)) for k in ("first_ms", "middle_ms", "last_ms"))),
+                 ("Worst absolute skew (ms)", sync.get("max_abs_ms")), ("Start to end change (ms)", sync.get("change_ms"))]
+    return ["", f"### {name}", "", *table(rows)]
+
+
+def describe_trial(trial):
+    hardware = trial["components"]
+    lines = ["", f"## {trial['id']} · {trial['decision']}", ""]
+    for label, key in (("Failed", "failures"), ("Pending", "missing"), ("Limits", "limits")):
+        if trial[key]:
+            lines += [f"**{label}**  " + ". ".join(trial[key]) + ".", ""]
+    lines += [f"Input {trial['source']['width']}×{trial['source']['height']} from {trial['source']['track']}. "
+              f"Transport {trial['transport']}. Startup {text_value(trial.get('startup_seconds'))} s. "
+              f"Warm-up {trial['warmup']} s.", ""]
+    for key in ("selectedDecoder", "selectedEncoder"):
+        codec = hardware.get(key)
+        if codec:
+            lines.append(f"- {key[8:]} `{codec['name']}`")
+    if trial["segments"]:
+        lines += ["", f"Independently decoded {sum(s['decoded_video'] for s in trial['segments']):,} AVC frames "
+                  f"and {sum(s['decoded_audio'] for s in trial['segments']):,} AAC access units. "
+                  f"Detected {sum(s['markers'] for s in trial['segments'])} TV-only markers and "
+                  f"{sum(s['packet_mismatches'] for s in trial['segments'])} wire/packet discrepancies."]
+    if "five_minutes" in trial:
+        lines += describe_window("First five measured minutes", trial["five_minutes"])
+    if "steady" in trial:
+        lines += describe_window("Full measured interval", trial["steady"])
+    if "faults" in trial:
+        r = trial["faults"]
+        lines += ["", *table([("Detach / attach cycles", f"{r.get('detach_count')} / {r.get('attach_count')}"),
+                              ("UI phase receiver rate (fps)", r.get("ui_frame_rate")),
+                              ("UI phase largest gap (ms)", r.get("max_ui_gap_ms"))] +
+                             [(item["test"] + " recovery (s)", item["restored_after_s"]) for item in r.get("recovery", [])])]
+    r = trial["resources"]
+    s = r["steady"]
+    lines += ["", "### Device resources", "", *table([
+        ("CPU (% of one core)", s["cpu_one_core_pct"]), ("Mean PSS (MiB)", s["pss_mib"].get("mean")),
+        ("Mean graphics PSS (MiB)", s["graphics_mib"].get("mean")), ("GC cycles", s["gc_count"]),
+        ("Thermal levels", s["thermal_levels"] or None), ("Power (W)", s["power_w"]),
+        ("Last vs first steady 10-minute PSS (MiB)", r.get("pss_mib_change")),
+        ("Released PSS (KiB)", (r.get("released_kb") or {}).get("pssKb")),
+    ])]
+    return lines
+
+
+def report(session, trials, *, final):
+    graded = [dict(t, **decision(t)) for t in trials]
+    states = {t["decision"] for t in graded}
+    ids = {t["id"] for t in graded}
+    expected = {"baseline": {"A", "B-preview", "B-encode", "B-both", "E"},
+                "qualification": {"C", "D"}, "faults": {"E"}}.get(session["suite"], set())
+    if "FAIL" in states:
+        status = "FAIL"
+    elif not final or session.get("error") or not graded or "UNVERIFIED" in states or expected - ids:
+        status = "UNVERIFIED"
+    elif "CONDITIONAL" in states:
+        status = "CONDITIONAL"
+    else:
+        status = "PASS"
+    output = {**session, "decision": status, "trials": graded, "outstanding": sorted(expected - ids)}
+    lines = [f"# G1 {session['suite']} · {status}", "", f"Profile {session['profile']}, {session['transport']} transport.",
+             "", f"Debug APK SHA-256 `{session.get('apk_sha256', 'unknown')}`."]
+    if session.get("error"):
+        lines += ["", "Collection stopped. " + session["error"] + "."]
+    if expected - ids:
+        lines += ["", "Outstanding runs " + ", ".join(sorted(expected - ids)) + "."]
+    if graded:
+        lines += ["", "Display timing uses the G1 SurfaceView. EGL frame IDs link the program counter to display "
+                  "events where supported. The fallback uses matched SurfaceFlinger or compositor events. "
+                  "Delay estimates include clock sampling uncertainty and exclude TV panel processing. "
+                  "The raw arrival trend includes oscillator drift. The encoder-to-receiver measurement uses "
+                  "interpolated device clock offsets from low-latency samples.",
+                  "", "The camera motion proxy counts frames with mean absolute luminance changes above one level "
+                  "in a region without program graphics. Texture timestamps separately measure input cadence."]
+    for trial in graded:
+        lines += describe_trial(trial)
+    return output, "\n".join(lines) + "\n"

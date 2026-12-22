@@ -1,6 +1,5 @@
 """Command line for the private Shield G1 experiment."""
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
@@ -49,14 +48,50 @@ def main():
     sub.add_parser("doctor")
     sub.add_parser("configure")
     sub.add_parser("check-transport")
+    sub.add_parser("canary")
+    run = sub.add_parser("run")
+    run.add_argument("--profile", choices=("fixture", "instar-private"), required=True)
+    run.add_argument("--suite", choices=("smoke", "baseline", "faults", "camera-smoke", "qualification"), required=True)
+    run.add_argument("--transport", choices=("lan", "reverse"), default="lan")
+    run.add_argument("--temporary-firewall", action="store_true",
+                     help="Authorize temporary Shield-only firewalld rules for the duration of each LAN trial")
+    run.add_argument("--installed", action="store_true", help="Reinstall the most recent local debug APK")
+    report = sub.add_parser("report")
+    report.add_argument("--latest", action="store_true", required=True)
     args = parser.parse_args()
     if args.command == "configure":
         configure()
     elif args.command == "doctor":
         return doctor()
+    elif args.command == "run":
+        if args.temporary_firewall and args.transport != "lan":
+            parser.error("--temporary-firewall is limited to the direct LAN transport")
+        if (args.profile == "fixture") != (args.suite in ("smoke", "baseline", "faults")):
+            parser.error("The selected suite does not match the profile")
+        from run_g1 import run
+        return run(args)
+    elif args.command == "report":
+        from run_g1 import EVIDENCE
+        reports = []
+        for filename in EVIDENCE.glob("*/report.md"):
+            descriptor = filename.parent / "session.json"
+            if descriptor.exists():
+                session = json.loads(descriptor.read_text())
+                if session.get("finished"):
+                    reports.append((session["finished"], filename))
+        if not reports:
+            raise RunError("No completed reports yet")
+        print(max(reports)[1].read_text())
     elif args.command == "check-transport":
         from check_transport import check
         print(json.dumps(check(), indent=2))
+    elif args.command == "canary":
+        from run_g1 import challenge, exclusive
+        (ROOT / ".private").mkdir(exist_ok=True, mode=0o700)
+        with exclusive():
+            device = Device()
+            device.install()
+            print(json.dumps(challenge(device, None), indent=2))
 
 
 if __name__ == "__main__":

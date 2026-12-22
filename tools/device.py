@@ -1,7 +1,11 @@
 """Device-scoped, redacted ADB access for the G1 debug package."""
 import ipaddress
+import json
 import os
+import re
+import socket
 import subprocess
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -72,6 +76,59 @@ class Device:
             raise RunError("LAN tests require a private IPv4 Shield")
         return str(ip)
 
+    def install(self):
+        if not APK.is_file():
+            raise RunError("Missing debug APK")
+        output = self.adb("install", "-r", "-t", str(APK), timeout=100)
+        if b"Success" not in output:
+            raise RunError("Shield rejected the G1 APK")
+
+    def media_components(self, names):
+        pid = self.shell("pidof", PACKAGE)
+        if not pid.isdecimal():
+            return []
+        output = self.shell("dumpsys media.resource_manager | grep -A 18 -w " + pid + " || true")
+        section = []
+        for line in output.splitlines():
+            if re.search(r"\bpid\b", line, re.I) and not re.search(r"\b" + pid + r"\b", line):
+                break
+            section.append(line)
+        return sorted(name for name in names if name and any(name in line for line in section))
+
+    @contextmanager
+    def control(self):
+        power = self.shell("dumpsys power | grep 'mWakefulness='")
+        if "Dreaming" in power or "Asleep" in power or "Dozing" in power:
+            self.shell("input", "keyevent", "KEYCODE_WAKEUP")
+            time.sleep(.8)
+        result = self.shell("am", "start", "-W", "-n", ACTIVITY, timeout=25)
+        if "Error" in result or "Exception" in result:
+            raise RunError("G1 activity did not start")
+        target = "localabstract:org.lightninggoats.shield.poc.g1"
+        port = int(self.adb("forward", "--no-rebind", "tcp:0", target))
+        try:
+            for _ in range(28):
+                conn = None
+                try:
+                    conn = socket.create_connection(("127.0.0.1", port), timeout=10)
+                    connection = Commands(conn)
+                    connection.call("status")
+                    break
+                except (OSError, ValueError, RunError):
+                    if conn:
+                        conn.close()
+                    time.sleep(.35)
+            else:
+                raise RunError("G1 control unavailable. Check the TV and app startup")
+            try:
+                yield connection
+            finally:
+                connection.close()
+        finally:
+            rows = self.adb("forward", "--list").decode().splitlines()
+            if any(row.split() == [self.serial, f"tcp:{port}", target] for row in rows):
+                self.adb("forward", "--remove", f"tcp:{port}")
+
     @contextmanager
     def reverse(self, remote, local):
         endpoint = f"tcp:{remote}"
@@ -84,8 +141,27 @@ class Device:
                 self.adb("reverse", "--remove", endpoint)
 
 
+class Commands:
+    def __init__(self, conn):
+        self.conn = conn
+        self.file = conn.makefile("rb")
+
+    def call(self, command, **kwargs):
+        self.conn.sendall(json.dumps(dict(cmd=command, **kwargs)).encode() + b"\n")
+        result = self.file.readline(512 * 1024)
+        if not result:
+            raise RunError("Lost the app control channel")
+        data = json.loads(result)
+        if not data.get("ok"):
+            raise RunError("The Shield rejected the G1 command")
+        return data
+
+    def close(self):
+        self.file.close()
+        self.conn.close()
+
+
 if __name__ == "__main__":
-    import json
     try:
         device = Device()
         print(json.dumps(device.info, indent=2))

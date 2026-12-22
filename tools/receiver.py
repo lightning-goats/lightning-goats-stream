@@ -151,7 +151,8 @@ class Receiver(Endpoint):
             if read(stream, 1) != b"\x03":
                 raise ValueError("RTMP version")
             c1 = read(stream, 1536)
-            conn.sendall(b"\x03" + bytes(8) + secrets.token_bytes(1528) + c1)
+            marker = b"G1SINK/" + self.route.encode()
+            conn.sendall(b"\x03" + bytes(8) + marker + secrets.token_bytes(1528 - len(marker)) + c1)
             read(stream, 1536)
             connected = created = False
             incoming = messages(conn, stream)
