@@ -1,19 +1,47 @@
 from pathlib import Path
+import io
 import sys
 import json
 import tempfile
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import campaign
 from device import RunError
 import observations
+from measurements import analyze_trial
 import run_g1
 from reporting import decision, preview_cost
 
 
 class ReportTests(unittest.TestCase):
+    def test_egl_telemetry_supersedes_duplicate_display_polls(self):
+        control = Mock()
+        control.call.return_value = {"latchTimeSupported": True, "events": [
+            "p,1,1000,2000", "t,0,-2,-2", "t,1,-1,2400", "t,2,3000,2900"]}
+        log, events = io.StringIO(), io.StringIO()
+        state = run_g1.sample(control, log, events)
+        self.assertEqual(state["latchEvents"], 2)
+        self.assertEqual(len(events.getvalue().splitlines()), 4)
+        self.assertFalse(run_g1.needs_surface_sample(state, 1, None))
+        self.assertFalse(run_g1.needs_surface_sample(state, 101, 100))
+        self.assertTrue(run_g1.needs_surface_sample(state, 104, 100))
+        self.assertTrue(run_g1.needs_surface_sample({}, 0, None))
+
+    def test_interrupted_trial_uses_last_sample_and_preserves_shortfall(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            meta = {"first": 100, "id": "A", "warmup": 10, "seconds": 1800,
+                    "captures": [], "preview": True, "encode": True}
+            (path / "run.json").write_text(json.dumps(meta))
+            sample = {"hostNs": 140_000_000_000, "monoNs": 60_000_000_000, "rttNs": 1000000}
+            (path / "samples.jsonl").write_text(json.dumps(sample) + "\n")
+            data = analyze_trial(path)
+            self.assertEqual(data["elapsed"], 40)
+            self.assertIn("Interrupted", data["error"])
+            self.assertEqual(data["steady"]["expected_slots"], 54000)
+
     def test_lan_pair_uses_one_build_and_only_opens_explicit_lease(self):
         for change in (True, False):
             with patch("run_g1.CONFIG"), patch("run_g1.Device"), patch("run_g1.Clip"), \

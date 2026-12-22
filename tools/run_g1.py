@@ -145,7 +145,12 @@ def sample(control, fp, times):
     after = time.monotonic_ns()
     result["hostNs"] = (before + after) // 2
     result["rttNs"] = after - before
-    for event in result.pop("events", []):
+    events = result.pop("events", [])
+    # Keep the full per-frame record. A working hardware latch clock makes
+    # repeated global compositor dump requests unnecessary.
+    result["latchEvents"] = sum(1 for event in events if event.startswith("t,")
+                                and int(event.rsplit(",", 1)[-1]) > 0)
+    for event in events:
         times.write(event + "\n")
     times.flush()
     fp.write(json.dumps(result, separators=(",", ":")) + "\n")
@@ -160,6 +165,7 @@ def observe(device, control, directory, meta, fixture, sink):
     first = None
     layer = None
     seen = set()
+    last_latch = None
     next_memory = next_surface = next_log = 0
     started_memory = memory(device)
     meta["initial_memory"] = started_memory
@@ -194,6 +200,8 @@ def observe(device, control, directory, meta, fixture, sink):
                 time.sleep(.2)
                 continue
             elapsed = now - first
+            if current["latchEvents"]:
+                last_latch = elapsed
             if elapsed >= meta["seconds"] + meta["warmup"]:
                 break
             if elapsed >= next_memory:
@@ -205,7 +213,7 @@ def observe(device, control, directory, meta, fixture, sink):
                     resources.write(json.dumps({"at": round(elapsed, 3), **data}) + "\n")
                     resources.flush()
                 next_memory = elapsed + (4 if actions else 15)
-            if preview and elapsed >= next_surface:
+            if preview and elapsed >= next_surface and needs_surface_sample(current, elapsed, last_latch):
                 with suppress(RunError):
                     if not layer:
                         layer = find_layer(device)
@@ -237,10 +245,17 @@ def observe(device, control, directory, meta, fixture, sink):
                 next_time = min(next_time, actions[0][0])
             time.sleep(max(0, first + next_time - time.monotonic()))
         meta["end"] = time.monotonic()
-        if preview and layer:
+        if preview and layer and needs_surface_sample(current, elapsed, last_latch):
             with suppress(RunError):
                 surface_samples(device, layer, seen, surface)
         meta["surface_samples"] = len(seen)
+
+
+def needs_surface_sample(current, elapsed, last_latch):
+    """Use the scoped SurfaceFlinger fallback only when EGL latches are unavailable."""
+    if not current.get("latchTimeSupported"):
+        return True
+    return elapsed - (last_latch if last_latch is not None else 0) >= 3
 
 
 def collect(device, clip, out, trial, seconds, transport, *, track=None, preview=True, encode=True,

@@ -37,6 +37,12 @@ The timed fixture compares flash onset against the nearest decoded tone onset in
 - Resource reports include process PSS, graphics allocation where available, CPU as percent of a single core, heap usage, GC count, thermal levels, queue depth, and first and last steady ten-minute windows. PSS after release can include retained Java/native allocator pages and the Activity. The report flags PSS increases above 8 MiB, queue mean increases above three packets and delay growth above 150 ms for review. These are investigation flags. An absence of flags alone cannot prove absence of a leak or drift.
 - `PASS` applies to the tested private configuration. `CONDITIONAL` records a demonstrated restriction, including an ADB tunnel or uncertain physical scanout. `FAIL` records a measured failure. `UNVERIFIED` marks missing evidence. A shorter run never substitutes for the required interval.
 
+## Display polling and interrupted runs
+
+The first direct A trial showed a 623 ms compositor gap during a 512 ms texture latch. The app already supplied EGL events for individual frames. Subsequent trials use those events directly. The collector queries the scoped SurfaceFlinger fallback only when latch timing is unsupported or no valid latch has arrived for three seconds. This removes a redundant display-service request without excluding any late frame. The observing method is an experimental variable. A successful rerun alone does not establish what caused an earlier stall.
+
+If an interval is interrupted, the harness preserves the last available command midpoint as a lower bound on elapsed time and verifies the available packets. The denominator for scheduled frames remains the entire requested interval. The report identifies the interruption and the missing tail. An incomplete window cannot qualify a profile.
+
 ## Recheck the analyzer
 
 Run `.private/venv/bin/python -m unittest discover -s tests -v`. The generated negative control removes 41 frames, creates a 1.4 s gap, delays audio by 500 ms and burns the local marker into every remaining frame. The clean control has 512 frames, all source IDs in order and no marker. Tests also cover discrete timing thresholds, pending display timestamps, clock drift, peer rejection, private file modes, command isolation, matching-build reports and cleanup on failure.

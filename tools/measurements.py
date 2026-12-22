@@ -461,7 +461,14 @@ def analyze_trial(directory):
             result["decode_error"] = type(exc).__name__
     if meta.get("first") is None:
         return result
-    result["elapsed"] = round(meta["end"] - meta["first"], 3)
+    if "end" not in meta:
+        result["error"] = meta.get("error") or "Interrupted during measurement"
+        # The most recent command midpoint is a lower bound on the recorded
+        # interval. An interrupted trial cannot claim the requested duration.
+        last = samples[-1]["hostNs"] / 1e9 if samples else meta["first"]
+        result["elapsed"] = round(max(0, last - meta["first"]), 3)
+    else:
+        result["elapsed"] = round(meta["end"] - meta["first"], 3)
     events = read_events(directory)
     surface = read_surface(directory)
     clock = [(s["monoNs"], s["hostNs"], s["rttNs"]) for s in samples]
