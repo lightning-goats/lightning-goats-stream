@@ -1,19 +1,51 @@
-# Lightning Goats Shield · G1 work log
+# Lightning Goats Shield · G1 hardware qualification
 
 **Gate in progress.** Revision 1.1 qualification uses the operator's SHIELD TV Pro, Fedora fixture and isolated receiver. No production services, remote servers, camera settings or public routes are involved. No cutover is authorized.
 
-## Evidence index
+The operator selected 1920×1080 for the eventual YouTube program. All experiments here keep that encoder size, including the 1440p camera downscale and the lighter TV preview. The 3 Mb/s rate reproduces the reference OBS profile. There has been no provider test. The operator's overlay page is stored in an ignored, owner-only reference file for G2. No live overlay connection is made. G1 deliberately uses a synthetic clock, moving graphic, progress bar, feed demonstration and two test codes.
+
+The Shield decodes the source, composites, previews and encodes. Fedora supplies a timed pattern for A, B and E. For C and D the Shield pulls the existing INSTAR streams directly. Fedora measures the arriving bitstream without forwarding it or changing the timestamps. Its independent offline decode checks exactly what the transmitted media contains.
+
+## Direct LAN with the lighter TV preview
+
+Tested [APK and checksum](../evidence/20261222T190936Z-baseline/tested.apk.sha256) `bd6ff7236bf590add1a024137adac8b0e8a82f8dec59e0eb1b5d6a7d834d2e9e`. The 1280×720 TV buffer scales to the display. The program and encoded video stay at 1920×1080. The [baseline measurements](../evidence/20261222T190936Z-baseline/report.md) and [JSON](../evidence/20261222T190936Z-baseline/report.json) contain the warm-up, full interval, matched graphic states and resource data.
+
+| Run | Decision | Evidence |
+|---|---|---|
+| A · 30 minutes | **FAIL** | 29.987 fps, 21 of 54,000 slots missed (0.0389%), 29.96 distinct source IDs/s. One 584.82 ms display gap at 39.6 s in both the first five minutes and full run. |
+| B · preview only | **CONDITIONAL** | Ten minutes at 29.973 updates/s, maximum gap 66.78 ms. Reduced TV buffer. |
+| B · encode only | **UNVERIFIED** | 29.994 fps. The supervised upload continued across Activity stop. 78 preview swaps in seconds 603–607 invalidate the requested post-warm-up mode. |
+| B · both | **FAIL** | 29.947 fps. One 563.94 ms display gap. A separate 1,105.79 ms arrival gap spanned adjacent frames 33.414 ms apart at the encoder. Audio also had a 1,105.83 ms arrival gap. |
+| E · 165 seconds | **CONDITIONAL** | Ten cycles, settings, two mute changes and slow preview completed. UI interval 29.983 fps, worst gap 171.21 ms. 55 slow swaps dropped 245 preview frames while delivery held 30.003 fps. |
+
+**A timing.** The first five measured minutes delivered 29.949 fps and 143 matched states. The full 30 minutes had 862 matched states with both QR and feed phases. Start, middle and end skew was +46.37, +37.29 and +28.71 ms. The worst of 421 flash/tone pairs was 55.92 ms and the start-to-end change was 17.66 ms. The 240 ms source lead is included in 287.86 ms p95 fixture-to-compositor delay. Estimated clock uncertainty was 5.53 ms plus a 16.68 ms display refresh interval, excluding panel processing. The operator confirmed smooth motion and the local strip. A 496.7 ms texture acquisition overlapped the single display pause. Input and decoder releases continued. The firmware's presentation clock was rejected, so these are compositor measurements.
+
+**A resources.** Mean graphics PSS was 35.77 MiB. Last vs first ten-minute PSS rose 6.81 MiB. Graphics changed by +0.11 MiB, native allocation by +1.21 MiB and Java by −0.04 MiB. A 3.72 MiB PSS step near 1,181 seconds coincided with only 0.41 MiB RSS growth. Five-minute PSS averages plateaued at 187.28 and 187.43 MiB. PSS after release was 127.15 MiB including the Activity and 5.75 MiB graphics. The shared-page contribution was not measured separately. No queue grew by even one packet on average. The same process completed A without ANR, crash or thermal warning.
+
+**B comparison.** The collector exited with status 143 after 107.53 seconds of the original preview-only interval. The [partial record](../evidence/20261222T190936Z-baseline/interrupted-B-preview/partial.json) shows a 564.84 ms gap even without the encoder. The replacement interval began at zero after checking the installed bytes. The cost comparison uses the same first 600 continuous seconds for each of the three full runs, including startup, with zero swaps during encode only. It does not upgrade the planned B-encode result. Adding preview cost 5.23 percentage points of one CPU core, 16.04 MiB process PSS and 21.74 MiB graphics PSS. Small latency differences are below the variation in these individual trials.
+
+**E recovery.** RTSP and sink interruptions recovered 2.235 s and 1.345 s after restoration. Two RTSP sessions and three publish sessions were observed. Each publish began with metadata, AVC and AAC headers and a keyframe. Graphics PSS averaged 36.02 MiB before cycling and 35.23 MiB after reattachment. Graphics PSS after stopping was 11.5 MiB. All test streams together in this baseline yielded 95,459 decoded AVC frames and 137,109 AAC access units, including warm-up. No marker leaks, corrupt frames, packet mismatches or unreadable QR samples were detected. Four of A's 54,280 dot checks missed the expected color threshold. The progress and feed checks matched every frame of A.
+
+## Earlier evidence and unsuccessful runs
 
 - Device reported NVIDIA SHIELD Android TV, mdarcy, Android 11 (API 30), incremental build `7825230_4387.0822`, 64-bit process, 3,089,108,992 bytes shared RAM. Wi-Fi, 1920×1080 at 59.94 Hz. No wall meter or 4K display in this test.
 - First receiver proof under `evidence/20261222-085247-smoke`. Fedora decoded 694 AVC frames and 993 AAC access units. Both synthetic codes were readable. No marker or packet mismatches. Updated simultaneous startup and timing under `evidence/reference-smoke`.
 - ADB reverse diagnostic under `evidence/20261222T160210Z-baseline`. Tested debug APK SHA-256 `895ddd697820cfb6708fa106f85e9762f112168d71bb1fe1a91372ffc5a8de6d`. The operator verified visible, moving TV output including the local strip. First five minutes failed the preview-freeze check. Do not use this build for qualification.
 - The initial 30-minute fixture run decoded 54,261 AVC frames and 77,956 AAC units including warm-up, with zero marker leaks or packet errors. A measured 29.974 fps on arrival and 0.0815% missed slots. A 582 ms display gap and 547 ms peak skew failed the limits. B-preview completed with zero missed slots. B-encode stopped on Activity exit after 304 seconds, before its required ten minutes.
 - The updated build adds an ARM64 display timing query, a post-latch program stamp, a persistent encoder EGL surface, RTSP early-packet handling and a time-limited foreground upload only for the supervised synthetic encode-only trial. Recorded input replay reduced accumulated lead from 84.83 ms to 0.52 ms. Replay cannot substitute for a hardware retest.
-- User-local Android 35, build tools 34.0.0 and NDK r27c installed under the accepted Android SDK terms. Fourteen Android unit tests in both variants and 27 host tests pass. Lint has no errors and reports the deliberately absent ChromeOS x86_64 ABI. See [the reference suite limitations](references.md).
+- The first B-both interval delivered 29.997 fps. The initial E trial reattached ten times and recovered from each synthetic outage with three RTMP sessions in total. See the original baseline above. The subsequent D-pad test is in `evidence/remote-controls.json`. The short local video mux in `evidence/20261222T170407Z-local-mux` decoded 2,558 frames with both test QR codes and no strip.
+- The initial track 12 diagnostic under `evidence/20261222T170601Z-camera-smoke` had no outgoing audio. This camera sends ADTS-framed AAC inside its RTP access units. The revised decoder validates and removes those headers. In `evidence/20261222T171025Z-camera-smoke` Fedora independently decoded 1,025 video frames and 1,471 audio units, with no marker leaks or packet discrepancies. A 24-second steady window at 30 compositor latches/s is preliminary.
+- The second encode-only diagnostic in `evidence/20261222T171325Z-encode-only` crossed the prior five-minute stop under the supervised upload. Small clock corrections moved the decoder release time across a GL sampling boundary, causing brief alternating repeats and skips. The subsequent build assigns whole GL slots with a tolerance around each boundary and gives only the tunneled fixture additional buffering.
+- The [full 1080p TV camera experiment over ADB reverse](../evidence/20261222T172519Z-qualification/report.md) used APK `1ac4645221232ac27fc74f68493a06ee6500c570b3bdaba8b18468693e4226c7`. Fedora decoded all 108,290 AVC and 155,472 AAC units for C and 27,268 AVC and 39,194 AAC units for D. Neither case had a marker or packet mismatch. C sustained 29.996 fps with 0.0102% missed slots, a maximum compositor gap of 83.45 ms and 1,719 matching graphic states. D sustained 29.959 fps with 0.1296% missed slots and a 607.04 ms display gap. Both **failed** on delivery gaps, up to 3.292 s for C and 2.961 s for D. The longest C gap spanned adjacent encoded frames about 33 ms apart. The operator saw smooth video and the strip on both. The C answer arrived after collection and is kept separately in `C/operator-after-run.json`. It was never backdated.
+- The [first direct LAN fixture](../evidence/20261222T184637Z-baseline/report.md) with the same APK and full TV buffer had a 623.31 ms compositor pause during a 512.35 ms texture acquisition. The operator saw the strip and smooth motion during the observation. [Removing redundant compositor polling](../evidence/20261222T190037Z-baseline/report.md) still yielded a 574.98 ms gap and 486.93 ms acquisition. Both runs were interrupted after the measured failures, at 785 and 496 seconds respectively. The missing tail counts against each report. Neither is a completed baseline.
+
+## Build checks
+
+User-local Android 35, build tools 34.0.0 and NDK r27c are installed under the accepted Android SDK terms. Nineteen Android unit tests pass in each variant. Lint has no errors and reports the deliberately absent ChromeOS x86_64 ABI. See the [pinned toolchain](build.md) and [reference suite limitations](references.md).
 
 ## Next command
 
-After the active collection exits, the next hardware checks are `./tools/shield-poc check-controls` and `./tools/shield-poc check-mux`. Direct LAN inbound traffic requires local Fedora authentication through `./tools/shield-poc lan-access`. Stop at the G1 decision.
+Direct LAN inbound traffic requires local Fedora authentication through `./tools/shield-poc lan-access`. The full suite commands and observation procedure are in the [operator instructions](../README.md). Only one session may use the Shield at a time. Stop at the G1 decision.
 
 ## Rollback
 
