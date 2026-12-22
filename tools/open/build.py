@@ -1,11 +1,15 @@
 """Build a debug-only APK from Maven's open Android tools and Android 11 APIs."""
 from pathlib import Path
+import argparse
 import os
 import subprocess
 import sys
 import tempfile
 import zipfile
 
+parser = argparse.ArgumentParser()
+parser.add_argument("--separate", action="store_true", help="Keep the Gradle APK intact")
+options = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
 work = root / ".private/build"
 tools = work / "local"
@@ -25,7 +29,7 @@ subprocess.run([root / "gradlew", "-p", root / "tools/open", "fetch", "--console
 framework = next((tools / "framework").glob("android-all*.jar"))
 libraries = [str(p) for p in (tools / "runtime").glob("*.jar")]
 src = root / "app/src/main"
-dest = root / "app/build/outputs/apk/debug/app-debug.apk"
+dest = work / "fallback/app-debug.apk" if options.separate else root / "app/build/outputs/apk/debug/app-debug.apk"
 dest.parent.mkdir(exist_ok=True, parents=True)
 java = [str(java_bin / "java"), "-Xmx1800m", "-cp", f"{tools}/tools/*"]
 
@@ -43,7 +47,7 @@ def build():
     manifest = manifest.replace('android:name=".MainActivity"', 'android:name="org.lightninggoats.shield.MainActivity"')
     # Data extraction rules were added after the Android 11 API used by the fallback.
     manifest = manifest.replace('android:dataExtractionRules="@xml/data_extraction_rules"', '')
-    manifest = manifest.replace("<application ", '<application android:debuggable="true" ')
+    manifest = manifest.replace("<application", '<application android:debuggable="true"', 1)
     (work / "AndroidManifest.xml").write_text(manifest)
     run(["./aapt2", "compile", "--dir", src / "res", "-o", "resources.zip"])
     with tempfile.TemporaryDirectory(dir=work) as temp:
