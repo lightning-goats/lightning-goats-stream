@@ -9,10 +9,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import campaign
 from device import RunError
 import observations
-from reporting import preview_cost
+from reporting import decision, preview_cost
 
 
 class ReportTests(unittest.TestCase):
+    def test_transport_failure_before_first_frame_leaves_path_unverified(self):
+        error = "rtsp/ConnectException"
+        row = {"id": "A", "transport": "lan", "error": error, "received": 0,
+               "preview": True, "encode": True, "components": {}, "segments": [],
+               "unexpected": {"error": error, "location": "Rtsp.kt:31"},
+               "counters": {"configuredDecoder": 0, "configuredEncoder": 0,
+                            "telemetryLost": 0, "audioOverflow": 0, "decoderOverflow": 0,
+                            "audioDiscontinuities": 0},
+               "resources": {"steady": {"continuous_severe_seconds": 0}}}
+        result = decision(row)
+        self.assertEqual(result["decision"], "UNVERIFIED")
+        self.assertIn(error, result["missing"])
+        row["received"] = 1
+        self.assertEqual(decision(row)["decision"], "FAIL")
+        row["received"] = 0
+        row["unexpected"]["previewShutdownStalled"] = True
+        self.assertEqual(decision(row)["decision"], "FAIL")
+
     def test_no_false_cross_build_or_cross_route_pass(self):
         def result(suite, apk="first", transport="lan"):
             return (1, Path(suite), {"suite": suite, "apk_sha256": apk, "transport": transport})

@@ -101,7 +101,14 @@ def decision(trial):
             missing.append("Confirmed NVIDIA " + component.lower())
         if name != "E" and counts["configured" + component] > 1:
             failures.append("Unplanned " + component.lower() + " restart")
-    if trial["unexpected"]:
+    # The final status repeats the top-level error with a source location.
+    # A failed connection before any media arrived leaves the hardware path
+    # untested. A separate lifecycle error must still count as a failure.
+    unexpected = dict(trial["unexpected"])
+    if trial.get("error") and unexpected.get("error") == trial["error"]:
+        unexpected.pop("error")
+        unexpected.pop("location", None)
+    if unexpected:
         failures.append("App or preview lifecycle error")
     health = trial.get("health") or {}
     if health.get("same_process") is False or health.get("anrs") or health.get("crashes"):
