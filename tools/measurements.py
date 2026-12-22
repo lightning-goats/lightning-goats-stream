@@ -289,6 +289,32 @@ def window(meta, events, surface, clock, analysis, arrival, left, seconds):
     return result
 
 
+def trend_row(left, metrics, first, samples, memory):
+    """One aligned, steady five-minute interval. Keep full-run checks across boundaries."""
+    def within(t):
+        return left <= t < left + metrics["seconds"]
+
+    resource = resource_window([s for s in samples if within(s["hostNs"] / 1e9 - first)],
+                               [s for s in memory if within(s["at"])])
+    device = metrics.get("device", {})
+    video = metrics.get("video", {})
+    display = metrics.get("preview", {})
+    delay = metrics.get("receiver_latency", {}).get("encode_to_receiver_ms", {})
+    return {
+        "from_first_media_s": left, "seconds": metrics["seconds"],
+        "source_fps": device.get("input_rate"), "texture_fps": device.get("distinct_texture_fps"),
+        "arrival_fps": video.get("arrival_rate"), "missed_slots": metrics.get("missing_slots"),
+        "max_arrival_gap_ms": video.get("max_arrival_gap_ms"), "max_pts_gap_ms": video.get("max_pts_gap_ms"),
+        "arrival_p95_ms": delay.get("p95"), "display_fps": display.get("surface_fps"),
+        "display_gap_ms": display.get("surface_gap_ms"), "display_source": display.get("timestamp_source"),
+        "flash_tone_max_ms": metrics.get("av", {}).get("max_abs_ms"),
+        "cpu_pct": resource["cpu_one_core_pct"], "pss_mib": resource["pss_mib"].get("mean"),
+        "graphics_mib": resource["graphics_mib"].get("mean"),
+        "thermal_max": max(resource["thermal_levels"], default=None),
+        "send_queue_max": resource["queues"]["sendQueue"].get("max"),
+    }
+
+
 def faults(directory, meta, all_arrivals, samples, events):
     actions = json_lines(directory / "actions.jsonl")
     start = meta["first"]
@@ -409,6 +435,13 @@ def analyze_trial(directory):
     if meta["warmup"]:
         result["warmup_metrics"] = window(*args, 0, meta["warmup"])
     result["steady"] = window(*args, meta["warmup"], meta["seconds"])
-    if meta["id"] == "A":
-        result["five_minutes"] = window(*args, meta["warmup"], 300)
+    if meta["id"] in ("A", "C", "D"):
+        memory = json_lines(directory / "memory.jsonl")
+        result["five_minute_trend"] = []
+        for offset in range(0, meta["seconds"], 300):
+            left = meta["warmup"] + offset
+            part = window(*args, left, min(300, meta["seconds"] - offset))
+            if meta["id"] == "A" and offset == 0:
+                result["five_minutes"] = part
+            result["five_minute_trend"].append(trend_row(left, part, meta["first"], samples, memory))
     return result

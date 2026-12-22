@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_transport import check
 from device import RunError
 from fixture import generate, nested_adts
-from measurements import display_window, receiver_latency
+from measurements import display_window, receiver_latency, trend_row
 from reporting import check_window
 from run_g1 import trial_plan
 from wire import decode_qr, decoded, flash_tone, packet_summary, span_ms, TEST_CODES
@@ -74,6 +74,15 @@ class MediaSuite(unittest.TestCase):
         self.assertGreater(broken["nonincreasing"], 0)
         self.assertGreater(broken["max_arrival_gap_ms"], 1000)
         self.assertGreater(broken["longest_without_key_s"], 4)
+
+    def test_trends_exclude_warmup_and_do_not_reuse_boundary_samples(self):
+        samples = [{"hostNs": (t + 12) * 10**9, "elapsedMs": 1000 * t, "cpuMs": 300 * t,
+                    "thermal": (t // 10) % 3} for t in (0, 10, 20, 310, 320)]
+        memory = [{"at": t, "pssKb": t * 1024} for t in (0, 10, 20, 310, 320)]
+        a, b = [trend_row(left, {"seconds": 300}, 12, samples, memory) for left in (10, 310)]
+        self.assertEqual((a["pss_mib"], b["pss_mib"]), (15, 315))
+        self.assertEqual(a["cpu_pct"], 30)
+        self.assertIsNone(a["arrival_fps"])
 
     def test_direct_frame_ids_and_pending_are_distinct(self):
         events = {"p": np.array([[i, i*1000+1, i*1000+6] for i in range(30)]),

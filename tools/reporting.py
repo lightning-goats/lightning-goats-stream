@@ -324,6 +324,20 @@ def describe_trial(trial):
         lines += describe_window("First five measured minutes", trial["five_minutes"])
     if "steady" in trial:
         lines += describe_window("Full measured interval", trial["steady"])
+    if trial.get("five_minute_trend"):
+        lines += ["", "### Five-minute intervals after warm-up", "",
+                  "Rates are frames per second. Gaps and delay are milliseconds. Delay measures encoder "
+                  "output to receiver arrival. CPU is percent of one core. PSS is in MiB. "
+                  "Full-interval checks also include gaps across row boundaries.", "",
+                  "| Minute | RTP | Distinct textures | Received | Missed slots | Max arrival gap | Max PTS gap | "
+                  "Delay p95 | TV layer | Max TV gap | CPU | PSS | Max thermal |",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+        for row in trial["five_minute_trend"]:
+            minute = (row["from_first_media_s"] - trial["warmup"]) / 60
+            cells = [text_value(row[key]) for key in ("source_fps", "texture_fps", "arrival_fps",
+                     "missed_slots", "max_arrival_gap_ms", "max_pts_gap_ms", "arrival_p95_ms",
+                     "display_fps", "display_gap_ms", "cpu_pct", "pss_mib", "thermal_max")]
+            lines.append(f"| {minute:g}–{minute + row['seconds'] / 60:g} | " + " | ".join(cells) + " |")
     if "faults" in trial:
         r = trial["faults"]
         lines += ["", *table([("Detach / attach cycles", f"{r.get('detach_count')} / {r.get('attach_count')}"),
