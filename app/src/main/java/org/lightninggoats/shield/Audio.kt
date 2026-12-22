@@ -16,7 +16,8 @@ import kotlin.math.abs
 
 /** PCM is tapped before the optional local AudioTrack. Never request microphone access. */
 internal class Audio(
-    private val track: InputTrack, private val publisher: Publisher?, private val stats: Stats,
+    private val track: InputTrack, private val publisher: Publisher?,
+    private val timing: InputTiming, private val stats: Stats,
     private val muted: AtomicBoolean, private val fail: (String, Throwable) -> Unit
 ) : Closeable {
     private val active = AtomicBoolean(true)
@@ -29,7 +30,7 @@ internal class Audio(
     private var channels = track.channels
     private var baseUs = -1L
     private var samples = 0L
-    private var phase = 0L
+    private val sampleClock = SampleClock()
     private val pcm = ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN)
     private val decoded = MediaCodec.BufferInfo()
     private val encoded = MediaCodec.BufferInfo()
@@ -171,22 +172,26 @@ internal class Audio(
 
     private fun consume(data: ByteBuffer, ptsUs: Long) {
         val expected = baseUs + samples * 1_000_000 / RATE
-        if (baseUs < 0 || abs(expected - ptsUs) > 80_000) {
+        val mappedUs = ptsUs + timing.adjustmentUs
+        val correction = if (baseUs < 0 || abs(expected - mappedUs) > 80_000) {
             if (baseUs >= 0) stats.increment("audioDiscontinuities")
             pcm.clear()
-            phase = 0
-            baseUs = maxOf(ptsUs, if (baseUs < 0) 0 else expected)
+            sampleClock.reset()
+            baseUs = maxOf(mappedUs, if (baseUs < 0) 0 else expected)
             samples = 0
-        }
+            0L
+        } else mappedUs - expected
+        sampleClock.prepare(sampleRate, correction)
         // Rational linear interpolation with the remainder carried across packet boundaries.
         while (data.hasRemaining()) {
             val left = sample(data).toInt()
             val right = if (channels == 1) left else sample(data).toInt()
-            phase += RATE
-            while (phase >= sampleRate) {
-                phase -= sampleRate
-                pcm.putShort((left + (previousLeft - left) * phase / RATE).toShort())
-                pcm.putShort((right + (previousRight - right) * phase / RATE).toShort())
+            sampleClock.input()
+            while (sampleClock.next()) {
+                val phase = sampleClock.fractionNumerator
+                val denominator = sampleClock.fractionDenominator
+                pcm.putShort((left + (previousLeft - left) * phase / denominator).toShort())
+                pcm.putShort((right + (previousRight - right) * phase / denominator).toShort())
                 samples++
                 if (!pcm.hasRemaining()) {
                     val stamp = baseUs + (samples - 1024) * 1_000_000 / RATE

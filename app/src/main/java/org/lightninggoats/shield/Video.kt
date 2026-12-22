@@ -46,7 +46,7 @@ private fun hardwareCodec(format: MediaFormat, output: Surface?, encode: Boolean
 
 internal class VideoDecoder(
     track: InputTrack, config: LabConfig, output: Surface, private val timeline: Timeline,
-    private val stats: Stats, private val fail: (String, Throwable) -> Unit
+    private val timing: InputTiming, private val stats: Stats, private val fail: (String, Throwable) -> Unit
 ) : Closeable {
     private val active = AtomicBoolean(true)
     private val frames = ArrayBlockingQueue<AccessUnit>(24)
@@ -107,7 +107,7 @@ internal class VideoDecoder(
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 stats.put("decoded", Capabilities.format(codec.outputFormat))
             } else if (index >= 0) {
-                val target = timeline.originNs + info.presentationTimeUs * 1000 - 17_000_000L
+                val target = timeline.originNs + (info.presentationTimeUs + timing.adjustmentUs) * 1000 - 17_000_000L
                 waitFor(target, active)
                 if (System.nanoTime() > target + 20_000_000L) stats.increment("lateDecode")
                 codec.releaseOutputBuffer(index, active.get())

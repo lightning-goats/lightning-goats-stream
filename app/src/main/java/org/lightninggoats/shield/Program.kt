@@ -59,12 +59,14 @@ internal class Program(
             var decoder: VideoDecoder? = null
             var audio: Audio? = null
             var opened = false
+            val timing = InputTiming()
+            var count = 0
             val session = Rtsp(config, timeline, stats, { tracks ->
                 stage = "decoder"
-                decoder = VideoDecoder(tracks.first(), config, output, timeline, stats, ::fail)
+                decoder = VideoDecoder(tracks.first(), config, output, timeline, timing, stats, ::fail)
                 val sound = tracks.getOrNull(1)
                 if (sound != null) {
-                    audio = Audio(sound, publisher, stats, muted, ::fail).also { it.start() }
+                    audio = Audio(sound, publisher, timing, stats, muted, ::fail).also { it.start() }
                 }
                 if (initial) {
                     publisher?.start(sound != null)
@@ -77,6 +79,8 @@ internal class Program(
                 stage = "input"
             }, { track, packet ->
                 if (track.video) {
+                    timing.observe(packet.ptsUs, timeline.nowUs())
+                    if (count++ % 30 == 0) stats.put("sourceAdjustmentUs", timing.adjustmentUs)
                     decoder!!.input(packet)
                     receiving = true
                     attempts = 0
