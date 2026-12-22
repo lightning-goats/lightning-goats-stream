@@ -28,6 +28,47 @@ def wait(control, condition, seconds=8):
     raise RunError("TV did not reach the expected state while testing remote controls")
 
 
+def pause_saved_preview(device, control):
+    """Only pause the camera-only TV preview for an explicit test-and-resume."""
+    state = control.call("status")
+    if (not state["running"] or state["managed"] or state["broadcasting"] or
+            state.get("encoderEnabled") or state["relaySaved"] or state["pairing"] or
+            not state["cameraSaved"] or state.get("scene") != "html" or not state["preview"]):
+        raise RunError("This is not a private camera-only preview")
+    if state["settingsVisible"]:
+        press(device, "back")
+    press(device, "back")    # Always hide the panel first.
+    press(device, "center")  # Opens it with Stop focused.
+    press(device, "center")
+    wait(control, lambda s: not s["running"])
+
+
+def saved_preview(device, control, *, audible=False):
+    """Restore a private preview explicitly requested by the operator.
+
+    Never navigate live controls, other applications, or someone else's run.
+    """
+    current = control.call("status")
+    if (current["running"] or not current["cameraSaved"] or current.get("managed") or
+            current.get("relaySaved") or current.get("pairing") or current.get("testSession")):
+        raise RunError("The TV must be idle with only a saved camera")
+    for _ in range(3):
+        press(device, "left")
+    press(device, "center")
+    state = wait(control, lambda s: s["running"] and s.get("scene") == "html" and
+                 s.get("htmlFrames", 0) > 12, seconds=15)
+    if state.get("managed") or state.get("encoderEnabled") or state.get("broadcasting") or not state["preview"]:
+        raise RunError("Unexpected preview state")
+    if audible and state["muted"]:
+        press(device, "center")
+        press(device, "right")
+        press(device, "right")
+        press(device, "center")
+        state = wait(control, lambda s: s["running"] and not s["muted"] and s.get("monitorSamples", 0) > 100)
+        press(device, "back")
+    return state
+
+
 def exercise(device, control, fixture):
     if control.call("status")["running"]:
         raise RunError("Unexpected active program")

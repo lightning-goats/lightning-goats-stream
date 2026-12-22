@@ -55,6 +55,12 @@ def main():
     page.add_argument("--seconds", type=int, default=120)
     page.add_argument("--verify", action="store_true", help="Verify a bounded private encode over ADB")
     sub.add_parser("check-transport")
+    sub.add_parser("pair-relay", help="Enroll this Shield with an initialized private relay. No broadcast")
+    dual = sub.add_parser("check-relay", help="Two private RTMPS mock receivers via ADB on this laptop")
+    dual.add_argument("--profile", choices=("fixture", "instar-private"), required=True)
+    dual.add_argument("--seconds", type=int, default=45)
+    dual.add_argument("--no-fault", action="store_true", help="Omit the isolated mock zap.stream interruption")
+    dual.add_argument("--resume-saved", action="store_true", help="Restore the saved private camera with TV audio")
     sub.add_parser("check-scroll", help="Measure scrolling text in the installed APK's private encoded video")
     sub.add_parser("check-mux", help="Short Shield AVC-only synthetic MediaMuxer diagnostic")
     sub.add_parser("check-controls", help="Test D-pad Start, detach, reattach and Stop in the focused debug app")
@@ -111,6 +117,12 @@ def main():
     elif args.command == "check-transport":
         from check_transport import check
         print(json.dumps(check(), indent=2))
+    elif args.command == "pair-relay":
+        from shield_relay import pair
+        return pair()
+    elif args.command == "check-relay":
+        from shield_relay import check
+        return check(args.profile, args.seconds, fault=not args.no_fault, restore=args.resume_saved)
     elif args.command == "check-scroll":
         from check_scroll import check
         return check()

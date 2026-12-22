@@ -80,6 +80,15 @@ class Device:
     def install(self):
         if not APK.is_file():
             raise RunError("Missing debug APK")
+        # A debug update resets the process. Do not interrupt an owned run,
+        # a live confirmation or an on-air session, even on another APK.
+        if self.shell("pidof " + PACKAGE + " || true").isdecimal():
+            with self.commands(attempts=2) as ctrl:
+                state = ctrl.call("status")
+                if (state.get("broadcasting") or state.get("pairing") or
+                        state.get("running") and (state.get("managed") or state.get("encoderEnabled")
+                        or state.get("selectedEncoder") or state.get("connections"))):
+                    raise RunError("An active session prevents updating the Shield")
         output = self.adb("install", "-r", "-t", str(APK), timeout=100)
         if b"Success" not in output:
             raise RunError("Shield rejected the G1 APK")
@@ -146,10 +155,16 @@ class Device:
         result = self.shell("am", "start", "-W", "-n", ACTIVITY, timeout=25)
         if "Error" in result or "Exception" in result:
             raise RunError("G1 activity did not start")
+        with self.commands() as connection:
+            yield connection
+
+    @contextmanager
+    def commands(self, attempts=28):
+        """Inspect the debug package without launching or navigating any activity."""
         target = "localabstract:org.lightninggoats.shield.poc.g1"
         port = int(self.adb("forward", "--no-rebind", "tcp:0", target))
         try:
-            for _ in range(28):
+            for _ in range(attempts):
                 conn = None
                 try:
                     conn = socket.create_connection(("127.0.0.1", port), timeout=10)
