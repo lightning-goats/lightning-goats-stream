@@ -52,15 +52,6 @@ Where the normal operator can change firewalld rules directly, an approved run c
 
 Keep the laptop awake. Collection and all-frame analysis take several hours. A includes the first five measured minutes and a thirty-minute flash/tone interval. B runs ten minutes each with preview, encoding and both. E detaches and reattaches ten times, opens the app's TV settings, briefly unmutes the synthetic tone, slows preview, and interrupts only the test endpoints. C measures the real 1080p stream for one hour. D measures the 1440p main stream downscaled to 1080p for fifteen minutes. A, B, C and D exclude a measured ten-second warm-up. When testing, `camera-smoke` or `faults` can isolate short failures.
 
-### Diagnostic transports
-
-The default `lan` mode has the Shield open both test connections to Fedora. Two optional transports isolate connection and timing problems. Neither can qualify normal Shield-initiated delivery. The harness never silently changes transport.
-
-- `--transport reverse` sends the test media over device-scoped ADB reverse mappings. This is useful for startup checks. ADB congestion can delay both media and telemetry.
-- `--transport fedora-connect` sends the same media directly on the private LAN. Only the initial TCP connection direction changes. The Fedora fixture and receiver wait for a fresh G1 app announcement over the paired control socket. They connect to a short-lived app socket bound to the Shield's LAN address, limited to the Fedora peer on TCP 18554 for the synthetic fixture and 21935 for RTMP. Both parties check a fresh challenge using a per-run key before the test protocol starts. The app closes the listener on connection or timeout. The mode makes no firewall change, accepts no remote control over the media sockets and never listens for a camera connection. The Shield still opens the real camera session itself.
-
-For the direct LAN diagnostic use `./tools/shield-poc run --profile fixture --suite smoke --transport fedora-connect`. Use the same explicit transport flag on both timed suites for a matching diagnostic report.
-
 ## TV controls
 
 For a manual session after building the APK, run `./tools/shield-poc preview` on Fedora, then select Start preview within two minutes. The host supplies the synthetic loopback fixture. This mode never encodes or publishes. `./tools/shield-poc check-controls` exercises the same buttons with D-pad key events while this package has focus.

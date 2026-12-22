@@ -13,7 +13,6 @@ from pathlib import Path
 from device import APK, PACKAGE, RunError, ROOT
 from fixture import Clip, Fixture
 from lan_rules import SINK_PORT, SOURCE_PORT
-from paired_lan import invitation
 from receiver import Receiver
 
 
@@ -71,7 +70,7 @@ def verify_canary_media(directory):
         raise RunError("Authenticated media failed the independent decoder checks")
 
 
-def exercise(device, clip=None, *, lan=None, fedora_connect=False):
+def exercise(device, clip=None, *, lan=None):
     clip = clip or Clip()
     user = "test-" + secrets.token_hex(9)
     password = "G1!@:/?+" + secrets.token_hex(12)
@@ -88,19 +87,15 @@ def exercise(device, clip=None, *, lan=None, fedora_connect=False):
         for denied in (True, False):
             with contextlib.ExitStack() as stack:
                 addr, peer = lan or ("127.0.0.1", "127.0.0.1")
-                invite = invitation(addr, peer) if fedora_connect else None
-                if invite:
-                    patterns.update(variants([invite["lanSecret"]]))
-                fixture = stack.enter_context(Fixture(addr, peer, clip, SOURCE_PORT if lan else 0,
-                                                      auth=auth, invite=invite))
-                sink = stack.enter_context(Receiver(addr, peer, temp, SINK_PORT if lan else 0, invite=invite))
+                fixture = stack.enter_context(Fixture(addr, peer, clip, SOURCE_PORT if lan else 0, auth=auth))
+                sink = stack.enter_context(Receiver(addr, peer, temp, SINK_PORT if lan else 0))
                 if not lan:
                     stack.enter_context(device.reverse(SOURCE_PORT, fixture.port))
                     stack.enter_context(device.reverse(SINK_PORT, sink.port))
                 reply = control.call("start", source=addr, sink=addr, sourcePort=SOURCE_PORT,
                                      sinkPort=SINK_PORT, route=sink.route,
                                      fixture=True, preview=True, encode=True, limit=18, user=user,
-                                     password=password + ("!" if denied else ""), **(invite or {}))
+                                     password=password + ("!" if denied else ""))
                 checked.append(reply)
                 deadline = time.monotonic() + 12
                 try:
@@ -109,16 +104,11 @@ def exercise(device, clip=None, *, lan=None, fedora_connect=False):
                         checked.append(state)
                         if not state["running"] or sink.video_count >= 110:
                             break
-                        fixture.signal(state)
-                        sink.signal(state)
                         time.sleep(.3)
                 finally:
                     result = stop_session(control)
                     checked.append(result)
                 if denied:
-                    if not result.get("rtspCode") and result.get("rtspError") in (
-                            "ConnectException", "SocketTimeoutException", "NoRouteToHostException"):
-                        raise RunError("The paired Shield could not reach the isolated RTSP fixture")
                     if "AccessDenied" not in result.get("error", "") or sink.video_count or fixture.sessions:
                         raise RunError("Negative RTSP authentication control failed")
                 elif (sink.video_count < 100 or sink.audio_count < 120 or result.get("adtsUnits", 0) < 120 or

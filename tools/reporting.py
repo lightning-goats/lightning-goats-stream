@@ -190,11 +190,6 @@ def decision(trial):
             missing.append("Camera audio is entirely silent")
     if trial["transport"] == "reverse":
         limits.append("ADB reverse transport only")
-    if trial["transport"] == "fedora-connect":
-        limits.append("Fedora opened TCP on the LAN. Shield-initiated LAN delivery remains unverified")
-        if (trial["encode"] and counts.get("rtmpPaired", 0) != len(segments)) or (
-                trial["source"]["track"] == "fixture" and counts.get("rtspPaired", 0) != trial["rtsp_sessions"]):
-            missing.append("Paired LAN media connection count")
     if any(not (rule.get("preexisting") or rule.get("removed")) for rule in trial.get("runtime_rules") or []):
         missing.append("Confirmation of temporary rule removal")
     status = "FAIL" if failures else "UNVERIFIED" if missing else "CONDITIONAL" if limits else "PASS"
@@ -303,7 +298,6 @@ def describe_trial(trial):
         ("Nested ADTS headers removed", counters.get("adtsUnits")),
         ("Audio timeline resets", counters.get("audioDiscontinuities")),
         ("Audio preroll evictions", counters.get("audioPrerollEvictions")),
-        ("Media packets discarded during reconnect", counters.get("discardedWhileReconnecting")),
         ("RTSP / RTMP retries", f"{counters.get('rtspRetries')} / {counters.get('publishRetries')}"),
     ])]
     if trial["segments"]:
