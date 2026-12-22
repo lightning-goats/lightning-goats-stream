@@ -28,6 +28,8 @@ def doctor():
         "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17"
     sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ROOT / ".private/sdk")
     report["sdk_35"] = (sdk / "platforms/android-35/android.jar").exists()
+    report["build_tools_34"] = (sdk / "build-tools/34.0.0/aapt2").is_file()
+    report["ndk_r27c"] = (sdk / "ndk/27.2.12479018/ndk-build").is_file()
     report["local_jdk17"] = (ROOT / ".private/tools/jdk-17.0.21.1+2/bin/javac").exists()
     report["camera_profile_present"] = CONFIG.is_file()
     report["debug_apk"] = APK.is_file()
@@ -48,7 +50,12 @@ def main():
     sub.add_parser("doctor")
     sub.add_parser("configure")
     sub.add_parser("check-transport")
+    sub.add_parser("check-mux", help="Short Shield AVC-only synthetic MediaMuxer diagnostic")
     sub.add_parser("canary")
+    observe = sub.add_parser("observe", help="Record a physical TV observation during a visible trial")
+    observe.add_argument("--trial", required=True, choices=("A", "C", "D"))
+    observe.add_argument("--state", required=True, choices=("smooth", "stuttering", "absent"))
+    observe.add_argument("--strip", default="unknown", choices=("yes", "no", "unknown"))
     run = sub.add_parser("run")
     run.add_argument("--profile", choices=("fixture", "instar-private"), required=True)
     run.add_argument("--suite", choices=("smoke", "baseline", "faults", "camera-smoke", "qualification"), required=True)
@@ -61,6 +68,9 @@ def main():
     args = parser.parse_args()
     if args.command == "configure":
         configure()
+    elif args.command == "observe":
+        from observations import record
+        print(json.dumps(record(args.trial, args.state, args.strip)))
     elif args.command == "doctor":
         return doctor()
     elif args.command == "run":
@@ -71,20 +81,14 @@ def main():
         from run_g1 import run
         return run(args)
     elif args.command == "report":
-        from run_g1 import EVIDENCE
-        reports = []
-        for filename in EVIDENCE.glob("*/report.md"):
-            descriptor = filename.parent / "session.json"
-            if descriptor.exists():
-                session = json.loads(descriptor.read_text())
-                if session.get("finished"):
-                    reports.append((session["finished"], filename))
-        if not reports:
-            raise RunError("No completed reports yet")
-        print(max(reports)[1].read_text())
+        from campaign import latest
+        print(latest())
     elif args.command == "check-transport":
         from check_transport import check
         print(json.dumps(check(), indent=2))
+    elif args.command == "check-mux":
+        from check_mux import diagnose
+        print(json.dumps(diagnose(), indent=2))
     elif args.command == "canary":
         from run_g1 import challenge, exclusive
         (ROOT / ".private").mkdir(exist_ok=True, mode=0o700)

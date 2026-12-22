@@ -74,6 +74,7 @@ def resource_window(samples, memory):
         "native_mib": summary([s["nativeBytes"] / 1048576 for s in samples if "nativeBytes" in s]),
         "java_mib": summary([s["javaBytes"] / 1048576 for s in samples if "javaBytes" in s]),
         "gc_count": gc[-1] - gc[0] if gc else None, "queues": values,
+        "clock_adjustment_ms": summary([s["sourceAdjustmentUs"]/1000 for s in samples if "sourceAdjustmentUs" in s]),
         "thermal_levels": sorted({s["thermal"] for s in samples if s.get("thermal") is not None}),
         "continuous_severe_seconds": round(severe, 1), "power_w": None,
     }
@@ -212,6 +213,8 @@ def device_window(events, start_slot, slots):
         result["input_arrival_rate"] = rate(incoming[:, 2] / 1e9)
         result["max_input_gap_ms"] = span_ms(incoming[:, 2] / 1e9)
         result["input_pts_interval_ms"] = summary(np.diff(incoming[:, 0]) / 1000)
+        key_times = incoming[incoming[:, 1] == 1, 0]
+        result["input_key_interval_s"] = summary(np.diff(key_times) / 1e6)
     encoded = {round(pts * 30 / 1e6): stamp for pts, stamp, _ in events["e"]}
     result["encode_ms"] = summary([(encoded[slot] - start) / 1e6
                                    for slot, _, start, _ in render if slot in encoded])
@@ -255,6 +258,7 @@ def window(meta, events, surface, clock, analysis, arrival, left, seconds):
         steps = np.diff(sources) % 512
         result.update(source_id_repeats=int(np.count_nonzero(steps == 0)),
                       source_id_jumps=int(np.count_nonzero(steps > 1)),
+                      source_ids_skipped=int(np.sum(np.maximum(steps - 1, 0))),
                       source_unique_fps=round((1 + np.count_nonzero(steps)) / seconds, 4),
                       av=flash_tone(analysis["flashes"], analysis["tones"], left, left + seconds))
     if len(analysis["changed"]):
@@ -275,7 +279,7 @@ def window(meta, events, surface, clock, analysis, arrival, left, seconds):
     return result
 
 
-def faults(directory, meta, all_arrivals):
+def faults(directory, meta, all_arrivals, samples, events):
     actions = json_lines(directory / "actions.jsonl")
     start = meta["first"]
     arrivals = np.array(sorted(row[0] - start for data in all_arrivals for row in data["v"]))
@@ -291,6 +295,34 @@ def faults(directory, meta, all_arrivals):
     before = cuts[0]["at"] if cuts else 80
     result["max_ui_gap_ms"] = span_ms(arrivals[arrivals < before])
     result["ui_frame_rate"] = rate(arrivals[arrivals < before])
+    ui_samples = [(s["hostNs"] / 1e9 - start, s) for s in samples]
+    result["muted_states"] = sorted({s["muted"] for t, s in ui_samples if 45 < t < 57 and "muted" in s})
+    result["settings_visible"] = any(s.get("settingsVisible") for t, s in ui_samples if 45 < t < 57) \
+        if any("settingsVisible" in s for s in samples) else None
+    result["preview_attachments"] = meta.get("final", {}).get("attachments")
+    result["preview_dropped"] = meta.get("final", {}).get("previewDropped", 0)
+    result["slow_swaps"] = meta.get("final", {}).get("slowSwaps")
+    phases = []
+    for event, following in zip(actions, actions[1:]):
+        if event["command"] not in ("preview", "settings", "mute", "slow"):
+            continue
+        left, right = event["at"], following["at"]
+        window = [s for t, s in ui_samples if left <= t < right]
+        video = arrivals[(arrivals >= left) & (arrivals < right)]
+        audio = [row for data in all_arrivals for row in data["a"] if left <= row[0] - start < right]
+        stable = [s for s in window if s.get("preview") == event.get("enabled")]
+        phases.append({"action": event["command"], "enabled": event.get("enabled"), "ms": event.get("ms"),
+                       "at_s": round(left, 2), "receiver_video": len(video), "receiver_audio": len(audio),
+                       "observed": bool(stable) if event["command"] == "preview" else None})
+    result["ui_phases"] = phases
+    result["slow_phase_video_fps"] = rate(arrivals[(arrivals >= 61) & (arrivals < 70)])
+    swaps = events["p"]
+    delay = (swaps[:, 2] - swaps[:, 1]) / 1e6
+    result["swap_ms"] = summary(delay)
+    memory = json_lines(directory / "memory.jsonl")
+    result["graphics_mib"] = {
+        label: summary([s["graphicsKb"]/1024 for s in memory if a <= s["at"] < b and "graphicsKb" in s])
+        for label, a, b in (("before", 0, 5), ("cycling", 5, 45), ("reattached", 45, 80))}
     result["recovery"] = []
     for event in cuts:
         after = event["at"] + 4
@@ -318,14 +350,15 @@ def analyze_trial(directory):
         "selectedDecoder", "selectedEncoder", "audioEncoder", "audioDecoder", "decoded", "encoded", "audioInput",
         "audioOutput", "renderer", "gles", "previewWidth", "previewHeight", "codecDiagnostic",
         "rtspAudio", "rtspChannels", "rtspAudioRate", "parameterSets",
-        "displayPresentSupported", "latchTimeSupported"
+        "displayPresentSupported", "latchTimeSupported", "sdp", "requestedDecoder", "requestedEncoder",
+        "sourceAdjustmentUs"
     )}
     counters = ("configuredEncoder", "configuredDecoder", "latched", "rendered", "swaps", "sentVideo", "sentAudio",
                 "missed", "repeats", "sourceGaps", "decimated", "lateDecode", "staleSlots", "previewDropped",
                 "previewSwapErrors", "previewSurfaceErrors", "telemetryLost", "publishRetries", "rtspRetries",
                 "audioDiscontinuities", "audioOverflow", "publishOverflows", "decoderOverflow", "rtpGaps",
                 "incompleteFrames", "connections", "attachments", "monitorDrops", "audioPrerollEvictions",
-                "timestampUnavailable", "frameIdUnavailable")
+                "timestampUnavailable", "frameIdUnavailable", "slowSwaps")
     result["counters"] = {k: final.get(k, 0) for k in counters}
     result["unexpected"] = {k: final[k] for k in (
         "previewShutdownStalled", "inputShutdownStalled", "previewError", "error", "location") if k in final}
@@ -356,7 +389,7 @@ def analyze_trial(directory):
     surface = read_surface(directory)
     clock = [(s["monoNs"], s["hostNs"], s["rttNs"]) for s in samples]
     if meta["id"] == "E":
-        result["faults"] = faults(directory, meta, arrivals)
+        result["faults"] = faults(directory, meta, arrivals, samples, events)
         return result
     args = (meta, events, surface, clock, analysis, arrivals[0] if arrivals else None)
     if meta["warmup"]:

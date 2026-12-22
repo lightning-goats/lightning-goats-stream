@@ -173,10 +173,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 put("running", program != null)
                 put("preview", attached && screen.holder.surface.isValid)
                 put("muted", program?.muted?.get() ?: true)
+                put("settingsVisible", panel.isShown && settings.isShown)
                 put("thermal", runCatching { getSystemService(PowerManager::class.java)!!.currentThermalStatus }
                     .getOrNull() ?: JSONObject.NULL)
             }
             "stop" -> ok.also { if (managed) end() }
+            "discardFixture" -> {
+                val file = java.io.File(noBackupFilesDir, "smoke.mp4")
+                ok.put("ok", program == null && (!file.exists() || file.delete()))
+            }
             "preview" -> ok.also { if (managed) setPreview(request.getBoolean("enabled")) }
             "mute" -> ok.also { if (managed) setMute(request.getBoolean("enabled")) }
             "settings" -> ok.also { if (managed) showSettings(request.getBoolean("enabled")) }

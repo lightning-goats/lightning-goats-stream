@@ -93,6 +93,9 @@ class Endpoint:
         self.listener = socket.socket()
         self.listener.settimeout(0.2)
         try:
+            # Sequential LAN trials use the same approved ports. Do not set
+            # SO_REUSEPORT or share a live listener with a different process.
+            self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.listener.bind((bind, port))
             self.port = self.listener.getsockname()[1]
             self.listener.listen(1)

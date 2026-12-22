@@ -55,8 +55,15 @@ def build():
     return {"apk_sha256": digest, "build": method}
 
 
-def challenge(device, clip):
-    result = exercise(device, clip)
+def challenge(device, clip, transport="reverse", temporary_firewall=False):
+    audit = []
+    lan = route(device, transport) if transport == "lan" else None
+    with ExitStack() as stack:
+        if temporary_firewall and lan:
+            stack.enter_context(temporary(*lan, (SOURCE_PORT, SINK_PORT), 60, audit))
+        result = exercise(device, clip, lan=lan)
+    result["transport"] = transport
+    result["runtime_rules"] = audit
     result["apk_sha256"] = hashlib.sha256(APK.read_bytes()).hexdigest()
     result["tested_at"] = datetime.now(timezone.utc).isoformat()
     save(ROOT / ".private/canary.json", result)
@@ -175,6 +182,10 @@ def observe(device, control, directory, meta, fixture, sink):
                 first = sink.first_video if sink is not None else now
                 meta["first"] = first
                 meta["startup_seconds"] = round(first - launch, 3)
+                if meta["id"] in ("A", "C", "D"):
+                    print("Watching the TV? In another terminal record the picture and TV-only strip with "
+                          f"./tools/shield-poc observe --trial {meta['id']} --state <smooth|stuttering|absent> "
+                          "--strip <yes|no|unknown>", flush=True)
             if first is None:
                 if now - launch > 25:
                     meta["error"] = "Startup timed out"
@@ -331,7 +342,10 @@ def run(args):
             clip = Clip()
             tracks = {}
             if args.profile == "instar-private":
-                summary["canary"] = challenge(device, clip)
+                print("Checking the isolated route with fake credentials", flush=True)
+                summary["canary"] = challenge(device, clip, args.transport, args.temporary_firewall)
+                save(out / "session.json", summary)
+                print("Inspecting camera tracks sequentially", flush=True)
                 summary["tracks"] = inspect_tracks()
                 tracks = {t["track"]: t for t in summary["tracks"]}
                 if "12" not in tracks or tracks["12"].get("error"):

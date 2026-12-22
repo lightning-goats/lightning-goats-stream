@@ -38,6 +38,21 @@ internal class Rtsp(
         stats.put("rtspAudioRate", tracks.getOrNull(1)?.rate)
         stats.put("rtspChannels", tracks.getOrNull(1)?.channels)
         stats.put("parameterSets", tracks.first().config.size)
+        // Keep only whitelisted SDP fields. Session, origin and control strings
+        // can carry private network identifiers or embedded credentials.
+        val sdp = org.json.JSONArray()
+        for (track in tracks) {
+            val safe = org.json.JSONObject().put("codec", track.codec).put("payload", track.payload)
+                .put("rate", track.rate).put("configBytes", track.config.sumOf { it.size })
+            if (!track.video) safe.put("channels", track.channels)
+            for (field in listOf("packetization-mode", "profile-level-id", "sizelength", "indexlength",
+                    "indexdeltalength", "mode")) {
+                val value = track.params[field] ?: continue
+                if (value.matches(Regex("[0-9A-Fa-f]{1,12}|AAC-hbr", RegexOption.IGNORE_CASE))) safe.put(field, value)
+            }
+            sdp.put(safe)
+        }
+        stats.put("sdp", sdp)
         ready(tracks)
         val readers = mutableMapOf<Int, RtpReader>()
         val controls = mutableMapOf<String, RtpReader>()

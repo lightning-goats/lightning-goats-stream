@@ -12,6 +12,7 @@ from pathlib import Path
 
 from device import APK, PACKAGE, RunError, ROOT
 from fixture import Clip, Fixture
+from lan_rules import SINK_PORT, SOURCE_PORT
 from receiver import Receiver
 
 
@@ -69,7 +70,7 @@ def verify_canary_media(directory):
         raise RunError("Authenticated media failed the independent decoder checks")
 
 
-def exercise(device, clip=None):
+def exercise(device, clip=None, *, lan=None):
     clip = clip or Clip()
     user = "test-" + secrets.token_hex(9)
     password = "G1!@:/?+" + secrets.token_hex(12)
@@ -85,12 +86,14 @@ def exercise(device, clip=None):
         pid = device.shell("pidof", PACKAGE)
         for denied in (True, False):
             with contextlib.ExitStack() as stack:
-                addr = "127.0.0.1"
-                fixture = stack.enter_context(Fixture(addr, addr, clip, auth=auth))
-                sink = stack.enter_context(Receiver(addr, addr, temp))
-                stack.enter_context(device.reverse(18554, fixture.port))
-                stack.enter_context(device.reverse(21935, sink.port))
-                reply = control.call("start", sourcePort=18554, sinkPort=21935, route=sink.route,
+                addr, peer = lan or ("127.0.0.1", "127.0.0.1")
+                fixture = stack.enter_context(Fixture(addr, peer, clip, SOURCE_PORT if lan else 0, auth=auth))
+                sink = stack.enter_context(Receiver(addr, peer, temp, SINK_PORT if lan else 0))
+                if not lan:
+                    stack.enter_context(device.reverse(SOURCE_PORT, fixture.port))
+                    stack.enter_context(device.reverse(SINK_PORT, sink.port))
+                reply = control.call("start", source=addr, sink=addr, sourcePort=SOURCE_PORT,
+                                     sinkPort=SINK_PORT, route=sink.route,
                                      fixture=True, preview=True, encode=True, limit=18, user=user,
                                      password=password + ("!" if denied else ""))
                 checked.append(reply)

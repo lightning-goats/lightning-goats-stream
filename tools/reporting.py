@@ -119,8 +119,18 @@ def decision(trial):
         if not (faults.get("detach_count") == faults.get("attach_count") == 10 and
                 faults.get("settings") and faults.get("mute_toggles") == 2 and faults.get("slow_injected")):
             missing.append("Complete UI and slow preview sequence")
-        if faults.get("max_ui_gap_ms", 1001) > 1000 or not 29.7 <= (faults.get("ui_frame_rate") or 0) <= 30.3:
+        if (faults.get("max_ui_gap_ms") or 1001) > 1000 or not 29.7 <= (faults.get("ui_frame_rate") or 0) <= 30.3:
             failures.append("Receiver discontinuity during local controls")
+        if faults.get("settings_visible") is False or faults.get("muted_states") != [False, True]:
+            failures.append("Local settings or mute change did not take effect")
+        if faults.get("slow_swaps") == 0 or not faults.get("preview_dropped"):
+            missing.append("Slow TV swap and latest-frame drops")
+        if (faults.get("preview_attachments") or 0) < 11:
+            missing.append("Ten new EGL attachments")
+        if any(not p["receiver_audio"] or not p["receiver_video"] for p in faults.get("ui_phases", [])):
+            failures.append("Receiver missing audio or video in a UI interval")
+        if any(p["observed"] is False for p in faults.get("ui_phases", [])):
+            missing.append("Telemetry for each preview control")
         recovery = faults.get("recovery", [])
         if len(recovery) != 2 or any(r["restored_after_s"] is None or r["restored_after_s"] > 30 for r in recovery):
             failures.append("Missing or late RTSP/RTMP recovery")
@@ -136,6 +146,8 @@ def decision(trial):
         missing.append("Complete device timing log")
     if counts["audioOverflow"] or counts["decoderOverflow"]:
         failures.append("Codec input queue overflow")
+    if name != "E" and counts["audioDiscontinuities"]:
+        missing.append("Review input audio timestamp discontinuities")
     if trial["resources"]["steady"]["continuous_severe_seconds"] >= 30:
         failures.append("Sustained severe thermal status")
     res = trial["resources"]
@@ -146,12 +158,15 @@ def decision(trial):
     if trial["preview"] and name in ("A", "C", "D"):
         observed = trial.get("observation") or {}
         present = trial.get("steady", {}).get("preview", {})
-        if observed.get("visible") is False:
+        observations = observed.get("history", []) + [observed]
+        if any(item.get("visible") is False for item in observations):
             failures.append("Operator reported no TV picture")
         elif not observed.get("visible") and not present.get("present_time_valid"):
             missing.append("Physical TV observation")
-        elif observed.get("moving_smoothly") is False:
+        elif any(item.get("moving_smoothly") is False for item in observations):
             failures.append("Operator observed a preview problem")
+        if any(item.get("tv_only_strip_visible") is False for item in observations):
+            missing.append("Visible TV-only marker as a positive control")
         if not present.get("present_time_valid"):
             limits.append("Only compositor evidence available. Physical scanout time unknown")
     if name in ("C", "D"):
@@ -160,6 +175,8 @@ def decision(trial):
             missing.append("Verified camera decode dimensions")
         if trial["source"].get("audio") == "absent":
             limits.append("Camera has no audio")
+        elif segments and all(s.get("silent_audio_units", -1) == s["decoded_audio"] for s in segments):
+            missing.append("Camera audio is entirely silent")
     if trial["transport"] == "reverse":
         limits.append("ADB reverse transport only")
     if any(not (rule.get("preexisting") or rule.get("removed")) for rule in trial.get("runtime_rules") or []):
@@ -247,6 +264,20 @@ def describe_trial(trial):
                   f"and {sum(s['decoded_audio'] for s in trial['segments']):,} AAC access units. "
                   f"Detected {sum(s['markers'] for s in trial['segments'])} TV-only markers and "
                   f"{sum(s['packet_mismatches'] for s in trial['segments'])} wire/packet discrepancies."]
+        first = trial["segments"][0]
+        lines += ["", "QR values " + ", ".join(f"`{code}`" for code in first["qr_values"]) +
+                  f". Unreadable or wrong samples across all segments {sum(s['qr_mismatches'] for s in trial['segments'])}."]
+        if first.get("luma_samples"):
+            lines += ["", f"Camera-only luma p5 / median / p95 {first['luma_levels']} on the 8-bit scale. "
+                      f"Median horizontal edge magnitude {first['luma_edge_median']}, "
+                      f"contrast {first['luma_contrast_median']}. These describe the recorded scene. "
+                      "An objective fidelity comparison requires a synchronized source reference."]
+    if trial.get("runtime_rules"):
+        removed = [str(rule["port"]) for rule in trial["runtime_rules"] if rule.get("removed")]
+        if removed:
+            lines += ["", "Verified removal of paired-device TCP rules on " + ", ".join(removed) + "."]
+    if "warmup_metrics" in trial:
+        lines += describe_window("Warm-up excluded from the gates", trial["warmup_metrics"])
     if "five_minutes" in trial:
         lines += describe_window("First five measured minutes", trial["five_minutes"])
     if "steady" in trial:
@@ -255,7 +286,12 @@ def describe_trial(trial):
         r = trial["faults"]
         lines += ["", *table([("Detach / attach cycles", f"{r.get('detach_count')} / {r.get('attach_count')}"),
                               ("UI phase receiver rate (fps)", r.get("ui_frame_rate")),
-                              ("UI phase largest gap (ms)", r.get("max_ui_gap_ms"))] +
+                              ("UI phase largest gap (ms)", r.get("max_ui_gap_ms")),
+                              ("Preview surface attachments", r.get("preview_attachments")),
+                              ("Slow TV phase receiver rate (fps)", r.get("slow_phase_video_fps")),
+                              ("Slow swaps / preview drops", f"{r.get('slow_swaps')} / {r.get('preview_dropped')}"),
+                              ("Local mute states", r.get("muted_states")),
+                              ("RTSP / publish sessions", f"{r.get('rtsp_sessions')} / {r.get('publisher_sessions')}")] +
                              [(item["test"] + " recovery (s)", item["restored_after_s"]) for item in r.get("recovery", [])])]
     r = trial["resources"]
     s = r["steady"]
@@ -265,8 +301,43 @@ def describe_trial(trial):
         ("Thermal levels", s["thermal_levels"] or None), ("Power (W)", s["power_w"]),
         ("Last vs first steady 10-minute PSS (MiB)", r.get("pss_mib_change")),
         ("Released PSS (KiB)", (r.get("released_kb") or {}).get("pssKb")),
+        ("Released graphics (KiB)", (r.get("released_kb") or {}).get("graphicsKb")),
     ])]
+    if "first_10m" in r:
+        lines += ["", "| Stable window | First 10 min | Last 10 min |", "|---|---:|---:|"]
+        for label, key in (("CPU (% of one core)", "cpu_one_core_pct"), ("Process PSS (MiB)", "pss_mib"),
+                           ("Graphics (MiB)", "graphics_mib"), ("Java (MiB)", "java_mib"),
+                           ("Native (MiB)", "native_mib"), ("GC cycles", "gc_count")):
+            values = [r[w][key] for w in ("first_10m", "last_10m")]
+            cells = [text_value(v.get("mean") if isinstance(v, dict) else v) for v in values]
+            lines.append(f"| {label} | {cells[0]} | {cells[1]} |")
+        for key in s["queues"]:
+            cells = [text_value(r[w]["queues"][key].get("mean")) for w in ("first_10m", "last_10m")]
+            lines.append(f"| {key} (mean packets) | {cells[0]} | {cells[1]} |")
     return lines
+
+
+def preview_cost(trials):
+    metrics = {}
+    for trial in trials:
+        if not trial["id"].startswith("B-") or trial.get("elapsed", 0) < trial["seconds"] + trial["warmup"] - .05:
+            continue
+        resource = trial["resources"]["steady"]
+        steady = trial.get("steady", {})
+        engine = steady.get("device", {})
+        metrics[trial["id"][2:]] = {
+            "cpu_pct": resource["cpu_one_core_pct"], "pss_mib": resource["pss_mib"].get("mean"),
+            "graphics_mib": resource["graphics_mib"].get("mean"), "missed_pct": engine.get("missed_pct"),
+            "render_p95_ms": engine.get("render_ms", {}).get("p95"),
+            "encode_p95_ms": engine.get("encode_ms", {}).get("p95"),
+            "power_w": resource["power_w"],
+        }
+    if metrics.keys() >= {"encode", "both", "preview"}:
+        for label, mode in (("preview_increment", "encode"), ("encode_increment", "preview")):
+            metrics[label] = {key: round(value - metrics[mode][key], 3)
+                              if value is not None and metrics[mode][key] is not None else None
+                              for key, value in metrics["both"].items()}
+    return metrics
 
 
 def report(session, trials, *, final):
@@ -284,12 +355,24 @@ def report(session, trials, *, final):
     else:
         status = "PASS"
     output = {**session, "decision": status, "trials": graded, "outstanding": sorted(expected - ids)}
+    cost = preview_cost(graded)
+    if cost:
+        output["B_cost"] = cost
     lines = [f"# G1 {session['suite']} · {status}", "", f"Profile {session['profile']}, {session['transport']} transport.",
              "", f"Debug APK SHA-256 `{session.get('apk_sha256', 'unknown')}`."]
     if session.get("error"):
         lines += ["", "Collection stopped. " + session["error"] + "."]
     if expected - ids:
         lines += ["", "Outstanding runs " + ", ".join(sorted(expected - ids)) + "."]
+    if cost:
+        lines += ["", "## B · Matched ten-minute comparisons", "",
+                  "Preview increment subtracts encode-only from both. Encode increment subtracts preview-only "
+                  "from both. CPU is a percentage of one core. Memory is in MiB and latency in milliseconds. "
+                  "Power is unknown without a wall meter.", "",
+                  "| Mode | CPU | PSS | Graphics | Missed % | Render p95 | Encode p95 |", "|---|---:|---:|---:|---:|---:|---:|"]
+        for mode, data in cost.items():
+            cells = [text_value(v) for key, v in data.items() if key != "power_w"]
+            lines.append("| " + mode.replace("_", " ") + " | " + " | ".join(cells) + " |")
     if graded:
         lines += ["", "Display timing uses the G1 SurfaceView. EGL frame IDs link the program counter to display "
                   "events where supported. The fallback uses matched SurfaceFlinger or compositor events. "

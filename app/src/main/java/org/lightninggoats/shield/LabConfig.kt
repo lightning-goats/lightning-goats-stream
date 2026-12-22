@@ -41,6 +41,7 @@ internal class LabConfig(json: JSONObject) {
         require(port in 1..65535 && path.matches(Regex("""/[a-zA-Z0-9_/-]{1,96}""")) && !path.contains("//"))
         require(!fixture || (port == LAB_PORT && path == "/fixture" && camera == sink))
         require(maxSeconds in 1..4200 && width in 160..3840 && height in 120..2160)
+        require(!localMux || (encode && maxSeconds <= 150))
         require(user.length <= 256 && password.length <= 256)
         require((user + password).none { it.isISOControl() })
         if (publish) {

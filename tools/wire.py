@@ -150,6 +150,10 @@ def decoded(path, *, fixture, sample_dir=None, sample_count=5, expected_frames=0
     audio_count = 0
     last_light = last_sound = -10.0
     previous = None
+    detail, spatial, brightness = [], [], []
+    exact_repeats = 0
+    zero_samples = 0
+    peak_amplitude = 0.0
     shots = set(int(i) for i in np.linspace(0, max(0, expected_frames - 1), sample_count + 2)[1:-1])
     with av.open(str(path)) as container:
         for stream in container.streams:
@@ -160,8 +164,11 @@ def decoded(path, *, fixture, sample_dir=None, sample_count=5, expected_frames=0
                 corrupt += 1
             if isinstance(frame, av.AudioFrame):
                 audio_count += 1
+                first_channel = np.abs(frame.to_ndarray()[0])
+                peak = float(np.max(first_channel))
+                peak_amplitude = max(peak_amplitude, peak)
+                zero_samples += int(peak < .0001)
                 if fixture:
-                    first_channel = np.abs(frame.to_ndarray()[0])
                     active = first_channel > .12
                     if active.any():
                         if frame.time - last_sound > .5:
@@ -197,8 +204,18 @@ def decoded(path, *, fixture, sample_dir=None, sample_count=5, expected_frames=0
             else:
                 # Independent motion proxy on a camera-only rectangle, away from all graphics.
                 roi = y[310:540:8, 400:1500:8].astype(np.int16)
+                if previous is not None and np.array_equal(previous, roi):
+                    exact_repeats += 1
                 changed.append(previous is None or float(np.mean(np.abs(roi - previous))) > 1.0)
                 previous = roi
+                if i % 60 == 0:
+                    # A no-reference spatial detail indicator. Never interpret it
+                    # as a direct quality score across different camera scenes.
+                    raw = y[312:536, 400:1496].astype(np.int16)
+                    brightness.append(float(np.mean(raw)))
+                    spatial.append(float(np.std(raw)))
+                    edge = np.abs(np.diff(raw, axis=1))
+                    detail.append(float(np.mean(edge)))
             if i % 63 == 0 or i in shots or i in (33, 171):
                 qr = decode_qr(y)
                 states.append({"index": i, "slot": slot, "qr": qr, "feed": feed_on,
@@ -206,6 +223,10 @@ def decoded(path, *, fixture, sample_dir=None, sample_count=5, expected_frames=0
                 if i in shots and sample_dir:
                     frame.to_image().save(sample_dir / f"sample-{slot}.jpg", quality=92)
     return dict(frames=len(ids), audio=audio_count, corrupt=corrupt, markers=markers,
+                silent_audio_units=zero_samples, peak_amplitude=round(peak_amplitude, 4),
+                roi_identical=exact_repeats, luma_samples=len(brightness),
+                luma_levels=[percent(brightness, q) for q in (5, 50, 95)] if brightness else None,
+                luma_contrast_median=percent(spatial, 50), luma_edge_median=percent(detail, 50),
                 motion=motion, progress=progress, feed=feed, flashes=flashes, tones=tones, states=states,
                 ids=np.asarray(ids, dtype=np.int64), sources=np.asarray(sources, dtype=np.int64),
                 changed=np.asarray(changed, dtype=bool), stamps=np.asarray(stamps))
@@ -248,6 +269,10 @@ def verify_capture(directory, index, meta):
               "exact_counts": len(arrival["v"]) == analysis["frames"] and len(arrival["a"]) == analysis["audio"],
               "qr_values": sorted({s["qr"] for s in analysis["states"]}),
               "qr_mismatches": sum(s["qr"] != TEST_CODES[(s["slot"] // 150) % 2] for s in analysis["states"])}
+    result.update({k: analysis[k] for k in ("silent_audio_units", "peak_amplitude")})
+    if analysis["luma_samples"]:
+        result.update({k: analysis[k] for k in ("roi_identical", "luma_samples", "luma_levels",
+                                                "luma_contrast_median", "luma_edge_median")})
     if len(arrival["v"]) > 0:
         result["first_arrival"] = arrival["v"][0][0]
         result["last_arrival"] = arrival["v"][-1][0]

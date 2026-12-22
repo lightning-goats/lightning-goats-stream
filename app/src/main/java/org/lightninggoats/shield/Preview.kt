@@ -176,7 +176,11 @@ internal class Preview(
                     blit!!.draw(frame.texture)
                     frame.consumed = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
                     glFlush()
-                    if (delayMs > 0) Thread.sleep(delayMs)
+                    val artificialDelay = delayMs
+                    if (artificialDelay > 0) {
+                        stats.increment("slowSwaps")
+                        Thread.sleep(artificialDelay)
+                    }
                     val frameId = presentation.beforeSwap()
                     val before = System.nanoTime()
                     EGLExt.eglPresentationTimeANDROID(display, window, before)
