@@ -295,6 +295,9 @@ def describe_trial(trial):
         lines.append(f"- Local TV buffer {hardware['previewWidth']}×{hardware['previewHeight']}")
     if hardware.get("presentClockRejected"):
         lines.append("- The Shield reported an unreliable presentation clock. EGL timing measures compositor latches.")
+    if hardware.get("serverWaitLimitNs") is not None:
+        lines.append(f"- GLES reported GL_MAX_SERVER_WAIT_TIMEOUT of {hardware['serverWaitLimitNs']} ns. "
+                     "This is a driver capability, not a measured wait.")
     if trial.get("observation"):
         observation = trial["observation"]
         lines.append(f"- Operator observed TV picture {text_value(observation.get('visible'))}, "
@@ -356,6 +359,18 @@ def describe_trial(trial):
             start = mode["from_first_media_s"]
             lines.append(f"| {start}–{start + mode['seconds']} | {mode['submitted_swaps']} | "
                          f"{mode['status_samples']} | {mode['unexpected_status']} | {mode['consistent']} |")
+    texture = trial.get("steady", {}).get("device", {}).get("texture_timing", {})
+    if texture:
+        lines += ["", "### Image acquisition", "",
+                  f"Every 30th slot with a new image contributes to the {texture['samples']} periodic samples. "
+                  f"All {texture['over_8_ms']} acquisitions over 8 ms are also recorded. The longest recorded "
+                  f"acquisition was on slot {texture['longest_recorded_slot']}.", "",
+                  "| Stage | Periodic p95 (ms) | During longest recorded acquisition (ms) |",
+                  "|---|---:|---:|"]
+        for key, label in (("update_image", "SurfaceTexture update"), ("transform", "Transform matrix"),
+                           ("accounting", "Counters and clock")):
+            lines.append(f"| {label} | {text_value(texture['sampled_p95_ms'][key])} | "
+                         f"{text_value(texture['longest_recorded_ms'][key])} |")
     stages = trial.get("steady", {}).get("preview", {}).get("stages", {})
     if stages:
         lines += ["", "### TV worker timing", "",

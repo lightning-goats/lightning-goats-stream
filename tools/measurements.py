@@ -28,13 +28,13 @@ def summary(values):
 
 
 def read_events(directory):
-    groups = {key: [] for key in ("i", "e", "p", "r", "l", "t", "d", "a", "q")}
+    groups = {key: [] for key in ("i", "e", "p", "r", "l", "t", "d", "a", "q", "g")}
     event_file = directory / "events.csv"
     if event_file.exists():
         with event_file.open() as fp:
             for row in csv.reader(fp):
                 groups[row[0]].append(tuple(map(int, row[1:])))
-    return {k: np.asarray(v, dtype=np.int64).reshape(-1, 4 if k == "r" else 3)
+    return {k: np.asarray(v, dtype=np.int64).reshape(-1, 4 if k in ("r", "g") else 3)
             for k, v in groups.items()}
 
 
@@ -318,6 +318,20 @@ def device_window(events, start_slot, slots):
                                    for slot, _, start, _ in render if slot in encoded])
     result["slow_latches_ms"] = summary([(end - start) / 1e6 for slot, start, end in events["l"]
                                           if start_slot <= slot < start_slot + slots])
+    stage = events.get("g")
+    if stage is not None and len(stage):
+        selection = stage[(stage[:, 0] >= start_slot) & (stage[:, 0] < start_slot + slots)]
+        if len(selection):
+            regular = selection[selection[:, 0] % 30 == 0]
+            durations = selection[:, 1:].sum(axis=1)
+            longest = selection[np.argmax(durations)]
+            names = ("update_image", "transform", "accounting")
+            result["texture_timing"] = {
+                "sampled_p95_ms": {key: percent(regular[:, i] / 1e6) for i, key in enumerate(names, 1)},
+                "samples": len(regular), "over_8_ms": int(np.count_nonzero(durations > 8_000_000)),
+                "longest_recorded_slot": int(longest[0]),
+                "longest_recorded_ms": {key: round(int(longest[i]) / 1e6, 3) for i, key in enumerate(names, 1)},
+            }
     return result
 
 
@@ -486,7 +500,7 @@ def analyze_trial(directory):
     result["media_service"] = json.loads(service.read_text()) if service.exists() else meta.get("media_service")
     result["components"] = {k: final.get(k) for k in (
         "selectedDecoder", "selectedEncoder", "audioEncoder", "audioDecoder", "decoded", "encoded", "audioInput",
-        "audioOutput", "renderer", "gles", "previewWidth", "previewHeight", "codecDiagnostic",
+        "audioOutput", "renderer", "gles", "previewWidth", "previewHeight", "codecDiagnostic", "serverWaitLimitNs",
         "rtspAudio", "rtspChannels", "rtspAudioRate", "parameterSets",
         "displayPresentSupported", "presentClockRejected", "latchTimeSupported", "sdp",
         "requestedDecoder", "requestedEncoder",

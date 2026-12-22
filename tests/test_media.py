@@ -11,14 +11,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_transport import check
 from device import RunError
 from fixture import generate, nested_adts
-from measurements import (arrival_interruptions, comparison_mode, display_window,
-                          preview_stages, receiver_latency, trend_row)
+from measurements import (arrival_interruptions, comparison_mode, device_window, display_window,
+                          preview_stages, read_events, receiver_latency, trend_row)
 from reporting import check_window
 from run_g1 import trial_plan
 from wire import decode_qr, decoded, flash_tone, packet_summary, span_ms, TEST_CODES
 
 
 class MediaSuite(unittest.TestCase):
+    def test_texture_timing_pairs_stages_of_same_acquisition(self):
+        with tempfile.TemporaryDirectory() as path:
+            (Path(path) / "events.csv").write_text(
+                "r,30,100,400,500\nr,55,200,600,700\n"
+                "g,0,600000000,1000,2000\ng,30,500000,50000,4000\ng,55,501000000,1000,5000\n")
+            result = device_window(read_events(Path(path)), 30, 30)["texture_timing"]
+        self.assertEqual(result["sampled_p95_ms"]["update_image"], .5)
+        self.assertEqual(result["longest_recorded_slot"], 55)
+        self.assertEqual(result["longest_recorded_ms"]["transform"], .001)
+        self.assertEqual(result["over_8_ms"], 1)
+
     def test_encode_only_window_rejects_single_unreported_tv_swap(self):
         meta = {"first": 120, "preview": False}
         samples = [{"hostNs": int(1e9 * (120 + second)), "preview": False} for second in (1, 40, 604)]
