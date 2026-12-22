@@ -28,7 +28,7 @@ def summary(values):
 
 
 def read_events(directory):
-    groups = {key: [] for key in ("i", "e", "p", "r", "l", "t", "d", "a")}
+    groups = {key: [] for key in ("i", "e", "p", "r", "l", "t", "d", "a", "q")}
     event_file = directory / "events.csv"
     if event_file.exists():
         with event_file.open() as fp:
@@ -199,6 +199,29 @@ def display_interruptions(events, slots, stamps, start_slot):
     return result
 
 
+def preview_stages(events, start_slot, slots):
+    # TV worker records a periodic sample (slot % 30 == 0) and every duration
+    # at least 8 ms. Never use the latter to estimate a typical percentile.
+    marks = events.get("q")
+    if marks is None or not len(marks):
+        return {}
+    marks = marks[(marks[:, 0] >= start_slot) & (marks[:, 0] < start_slot + slots)]
+    result = {}
+    for i, key in enumerate(("queue", "wait_ready", "blit", "wait_read", "frame_id", "timing_query")):
+        subset = marks[marks[:, 1] == i]
+        if not len(subset):
+            continue
+        regular = subset[subset[:, 0] % 30 == 0]
+        slow = subset[subset[:, 2] >= 8_000_000]
+        result[key] = {
+            "sampled_ms": summary(regular[:, 2] / 1e6),
+            "samples": len(regular), "at_least_8_ms": len(slow),
+            "slowest_ms": round(float(np.max(slow[:, 2])) / 1e6, 3) if len(slow) else None,
+            "slowest_slot": int(slow[np.argmax(slow[:, 2]), 0]) if len(slow) else None,
+        }
+    return result
+
+
 def display_window(events, surface, clock, start_slot, slots, meta):
     preview = events["p"]
     rows = preview[(preview[:, 0] >= start_slot) & (preview[:, 0] < start_slot + slots)]
@@ -207,6 +230,8 @@ def display_window(events, surface, clock, start_slot, slots, meta):
     result = {"submitted": len(rows), "swap_ms": summary((rows[:, 2] - rows[:, 1]) / 1e6),
               "submitted_fps": round(len(rows) * 30 / slots, 4),
               "matched_surface_frames": len(matched)}
+    if stages := preview_stages(events, start_slot, slots):
+        result["stages"] = stages
     # A frame ID connects each queried EGL display event to the actual slot.
     # Explicit invalid/pending events never count as presented frames.
     by_slot = {int(n): int(requested) for n, requested, _ in rows}
@@ -456,7 +481,8 @@ def analyze_trial(directory):
     counters = ("configuredEncoder", "configuredDecoder", "latched", "rendered", "swaps", "sentVideo", "sentAudio",
                 "missed", "repeats", "sourceGaps", "decimated", "scheduledDecimation",
                 "lateDecode", "staleSlots", "previewDropped",
-                "previewSwapErrors", "previewSurfaceErrors", "telemetryLost", "publishRetries", "rtspRetries",
+                "previewSwapErrors", "previewSurfaceErrors", "previewReadyTimeout", "previewReadTimeout",
+                "telemetryLost", "publishRetries", "rtspRetries",
                 "audioDiscontinuities", "audioOverflow", "publishOverflows", "decoderOverflow", "rtpGaps",
                 "incompleteFrames", "repeatedConfig", "connections", "attachments", "monitorDrops", "audioPrerollEvictions",
                 "timestampUnavailable", "frameIdUnavailable", "slowSwaps", "activityStops", "adtsUnits")

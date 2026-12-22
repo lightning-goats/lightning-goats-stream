@@ -344,6 +344,22 @@ def describe_trial(trial):
         lines += describe_window("First five measured minutes", trial["five_minutes"])
     if "steady" in trial:
         lines += describe_window("Full measured interval", trial["steady"])
+    stages = trial.get("steady", {}).get("preview", {}).get("stages", {})
+    if stages:
+        lines += ["", "### TV worker timing", "",
+                  "The periodic sample uses every 30th program slot that reached this stage. "
+                  "The slow count includes every duration of at least 8 ms, including unsampled slots. "
+                  "A dash means no slow event. Swap time is reported separately.", "",
+                  "| Stage | Samples | Sample p95 (ms) | Slow count | Longest slow event (ms) | Slot |",
+                  "|---|---:|---:|---:|---:|---:|"]
+        labels = {"queue": "Queued for display", "wait_ready": "Program GPU fence",
+                  "blit": "Draw submission", "wait_read": "TV GPU fence", "frame_id": "Next frame ID",
+                  "timing_query": "Post-swap timing query"}
+        for stage, values in stages.items():
+            cells = [labels.get(stage, stage), str(values["samples"]), text_value(values["sampled_ms"].get("p95")),
+                     str(values["at_least_8_ms"]), text_value(values["slowest_ms"]) if values["at_least_8_ms"] else "—",
+                     text_value(values["slowest_slot"]) if values["at_least_8_ms"] else "—"]
+            lines.append("| " + " | ".join(cells) + " |")
     pauses = trial.get("steady", {}).get("preview", {}).get("interruptions", {})
     if pauses.get("over_500_ms"):
         lines += ["", "### Display gaps above 500 ms", "",
