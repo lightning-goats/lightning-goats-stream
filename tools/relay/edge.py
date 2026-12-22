@@ -1,0 +1,77 @@
+"""LG1 relay runtime. No publisher or provider traffic from setup or validation."""
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+
+from .egress import Bridge
+from .ingress import Gateway
+from .nginx import Instance
+from .routes import Routes
+from .security import load_json, store_private
+from .status import PublisherStatus, publisher_signal, wireguard_route
+
+
+def ready_to_commit(bridges):
+    states = [b.health() for b in bridges.values()]
+    return bool(states) and all(s["connected"] and s["publish_hint"] and s["recent_send"] for s in states)
+
+
+def run_relay(root, module, local, peer, seconds, notes):
+    wireguard_route(local, peer)
+    if not 60 <= seconds <= 43200:
+        raise ValueError("Invalid session window")
+    routes = Routes(root, module)
+    targets = routes.check(routes.current())
+    if not targets or notes and len(targets) != 2:
+        raise ValueError("The selected routes do not support this session")
+    client = load_json(root / "publisher.json")
+    if set(client) != {"version", "sha256", "paired_at"} or client["version"] != 1:
+        raise ValueError("Re-enroll the authorized Shield")
+    pending = routes.candidate.is_file()
+    with tempfile.TemporaryDirectory(dir=root) as session, ExitStack() as stack:
+        bridges = {name: stack.enter_context(Bridge(target, operator_armed=True))
+                   for name, target in targets.items()}
+        pushes = [bridge.target.push(bridge.port) for bridge in bridges.values()]
+        relay = stack.enter_context(Instance(session, module, pushes, production=True))
+        gateway = stack.enter_context(Gateway(root, local, peer, client["sha256"], relay,
+                                               lab=False, seconds=seconds, bridges=bridges, notes=notes))
+        if notes:
+            stack.enter_context(PublisherStatus(root, local, peer, lambda: publisher_signal(
+                relay, gateway, bridges, notes_armed=not pending)))
+        print("Private LG1 ingress ready. Waiting for physical confirmation on the Shield.", flush=True)
+        previous = None
+        first = stable = None
+        while time.monotonic() < gateway.until:
+            now = time.monotonic()
+            if not gateway._server.is_alive() or relay.process.poll() is not None:
+                raise RuntimeError("Private relay exited")
+            if gateway.ready.is_set() and first is None:
+                first = now
+            if pending and first is not None:
+                if gateway.ready.is_set() and ready_to_commit(bridges):
+                    if stable is None:
+                        stable = now
+                    if now - stable >= 5:
+                        routes.commit()
+                        pending = False
+                        print("Candidate accepted after acknowledgements and sustained media.", flush=True)
+                else:
+                    stable = None
+                if pending and now - first > 40:
+                    # Fail closed. Never start streaming to an earlier identity without
+                    # an operator review and a new deliberate TV start.
+                    routes.discard()
+                    raise RuntimeError("Candidate did not connect. Retained the previous accepted routes.")
+            state = {"publisher": gateway.ready.is_set(), "pending": pending,
+                     "notes_permitted": notes and not pending,
+                     "outputs": {name: bridge.health() for name, bridge in bridges.items()}}
+            store_private(root / "health.json", dict(state, observed_at=int(time.time())))
+            short = (state["publisher"], pending, tuple(b.publishing for b in bridges.values()))
+            if short != previous:
+                print(json.dumps(state), flush=True)
+                previous = short
+            time.sleep(1)
+    # Only this private instance and its own children have been stopped.

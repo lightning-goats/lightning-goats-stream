@@ -1,0 +1,312 @@
+"""Publish-only private RTMPS. Never relay a client command, path or metadata field."""
+import hashlib
+import hmac
+import io
+import re
+import secrets
+import socket
+import threading
+import time
+from contextlib import ExitStack, suppress
+
+from .publisher import LocalPublisher
+from .rtmp import amf, decode, messages, read, reply, send
+from .security import PORT, credential_hash, local_address, server_context
+
+PREFLIGHT = b"STUDIO-ROUTES-1\n"
+OFFER = b"STUDIO-READY-1\n"
+SCENES = {True: "studio-check", False: "studio-live"}
+METADATA = {"width": 1920, "height": 1080, "framerate": 30, "videocodecid": 7, "videodatarate": 3000,
+            "audiocodecid": 10, "audiosamplerate": 44100, "audiodatarate": 128, "audiochannels": 2}
+ENVELOPE = amf("@setDataFrame") + amf("onMetaData")
+HEAD = ENVELOPE + amf(METADATA)
+
+
+def _command(incoming, sid, name, transaction):
+    kind, stream, timestamp, payload = next(incoming)
+    if (kind, stream, timestamp) != (20, sid, 0) or len(payload) > 2048:
+        raise ValueError("A publish command was expected")
+    source = io.BytesIO(payload)
+    if decode(source) != name or decode(source) != transaction:
+        raise ValueError("Unapproved command")
+    return source
+
+
+def authorize(conn, stream, lab, verifier, session, remaining):
+    first = read(stream, 1)
+    if first == PREFLIGHT[:1]:
+        if read(stream, len(PREFLIGHT) - 1) != PREFLIGHT[1:] or not hmac.compare_digest(
+                credential_hash(read(stream, 64)), verifier):
+            raise ValueError("Invalid preflight")
+        # Only flags and an ephemeral session ID. Never return any provider
+        # settings or keys, and never open a connection to nginx here.
+        conn.sendall(OFFER + session + max(0, int(remaining())).to_bytes(4))
+        return None
+    if first != b"\x03":
+        raise ValueError("Protocol")
+    c1 = read(stream, 1536)
+    app = SCENES[lab]
+    marker = ("STUDIO/1/" + app).encode("ascii") + session
+    s1 = bytes(8) + marker + secrets.token_bytes(1528 - len(marker))
+    conn.sendall(b"\x03" + s1 + c1)
+    if read(stream, 1536) != s1:
+        raise ValueError("Handshake")
+    incoming = messages(conn, stream)
+    data = _command(incoming, 0, "connect", 1)
+    options = decode(data)
+    if (not isinstance(options, dict) or set(options) != {"app", "objectEncoding", "tcUrl"} or
+            options["app"] != app or options["objectEncoding"] != 0 or data.read(1)):
+        raise ValueError("Invalid application")
+    # tcUrl is purely descriptive and is never resolved, reflected or forwarded.
+    if not isinstance(options["tcUrl"], str) or options["tcUrl"] != f"rtmps://studio/{app}":
+        raise ValueError("Invalid endpoint")
+    send(conn, 5, (1_000_000).to_bytes(4))
+    send(conn, 6, (1_000_000).to_bytes(4) + b"\x02")
+    reply(conn, 0, "_result", 1, {"capabilities": 31},
+          {"level": "status", "code": "NetConnection.Connect.Success", "objectEncoding": 0})
+    data = _command(incoming, 0, "createStream", 2)
+    if decode(data) is not None or data.read(1):
+        raise ValueError("Invalid stream")
+    reply(conn, 0, "_result", 2, None, 1)
+    data = _command(incoming, 1, "publish", 0)
+    if decode(data) is not None:
+        raise ValueError("Invalid request")
+    value = decode(data)
+    if (not isinstance(value, str) or not hmac.compare_digest(credential_hash(value.encode("ascii")), verifier)
+            or decode(data) != "live" or data.read(1)):
+        raise ValueError("Not authorized")
+    reply(conn, 1, "onStatus", 0, None, {"level": "status", "code": "NetStream.Publish.Start"})
+    return incoming
+
+
+def keyframe(data):
+    if len(data) < 10 or data[:5] != b"\x17\x01\x00\x00\x00":
+        return False
+    offset = 5
+    found = False
+    while offset < len(data):
+        n = int.from_bytes(data[offset:offset+4])
+        offset += 4
+        if n < 1 or offset + n > len(data):
+            return False
+        found |= (data[offset] & 31) == 5
+        offset += n
+    return found
+
+
+def packets(incoming):
+    # An authenticated client that only connects must never start the watcher.
+    def first(kind):
+        actual, sid, stamp, payload = next(incoming)
+        if (actual, sid, stamp) != (kind, 1, 0) or len(payload) > 32768:
+            raise ValueError("Header order")
+        return payload
+
+    raw = first(18)
+    source = io.BytesIO(raw[len(ENVELOPE):])
+    if not raw.startswith(ENVELOPE) or decode(source) != METADATA or source.read(1):
+        raise ValueError("Invalid metadata")
+    video, audio = first(9), first(8)
+    if (not video.startswith(b"\x17\0\0\0\0\1") or len(video) < 16 or video[9] != 255 or
+            not audio.startswith(b"\xaf\x00\x12\x10") or len(audio) > 16):
+        raise ValueError("Unsupported codec headers")
+    waiting = []
+    last = {8: -1, 9: -1}
+    ready = False
+    for kind, sid, stamp, data in incoming:
+        if kind not in (8, 9) or sid != 1 or stamp <= last[kind] or stamp > 43_200_000:
+            raise ValueError("Only ordered media is accepted")
+        if kind == 9:
+            if len(data) < 10 or data[0] not in (0x17, 0x27) or data[1:5] != b"\1\0\0\0":
+                raise ValueError("Invalid AVC")
+            if not ready:
+                if stamp or not keyframe(data):
+                    raise ValueError("Expected IDR")
+                ready = True
+                yield 18, 0, HEAD
+                yield 9, 0, video
+                yield 8, 0, audio
+                yield from waiting
+                waiting.clear()
+        elif len(data) < 3 or len(data) > 4096 or not data.startswith(b"\xaf\1"):
+            raise ValueError("Invalid audio")
+        last[kind] = stamp
+        if not ready:
+            if len(waiting) >= 2 or stamp > 25:
+                raise ValueError("Too much audio preroll")
+            waiting.append((kind, stamp, data))
+        else:
+            yield kind, stamp, data
+
+
+def route_flags(bridges, notes):
+    if not bridges or set(bridges) - {"youtube", "zap"} or (notes and len(bridges) != 2):
+        raise ValueError("Inconsistent routes")
+    return (int("youtube" in bridges) | (2 if "zap" in bridges else 0) | (4 if notes else 0) |
+            (8 if "zap" in bridges and not bridges["zap"].target.tls else 0))
+
+
+def delivery_hint(bridge):
+    if not bridge:
+        return 0
+    health = bridge.health()
+    if health["recent_send"]:
+        return 3 if health["publish_hint"] else 2
+    return 1 if health["connected"] or not health["connections"] and not health["failures"] else 4
+
+
+class Gateway:
+    """One authenticated publisher and no queue of deferred sessions."""
+    def __init__(self, root, address, peer, verifier, instance, *, lab, seconds, bridges, notes=False, port=None):
+        self.address = local_address(address, lab=lab)
+        self.peer = local_address(peer, lab=lab)
+        self.lab = lab
+        if (not re.fullmatch("[0-9a-f]{64}", verifier) or instance.production == lab or
+                not 1 <= seconds <= (600 if lab else 43200) or not lab and address == peer):
+            raise ValueError("Invalid receiver scope")
+        self.port = (0 if lab else PORT) if port is None else port
+        if (not lab and self.port != PORT) or (lab and self.port and not 20000 <= self.port <= 65535):
+            raise ValueError("Invalid private port")
+        self.instance = instance
+        self.bridges = dict(bridges)
+        flags = route_flags(bridges, notes)
+        if (type(notes) is not bool or (lab and flags != 3) or
+                any(b.target.lab != lab or b.target.name != name for name, b in bridges.items())):
+            raise ValueError("Unexpected route scope")
+        self.session = bytes([flags]) + secrets.token_bytes(16)
+        self._verifier = verifier
+        self.context = server_context(root)
+        self.stop = threading.Event()
+        self.ready = threading.Event()
+        self.listener = None
+        self._client = None
+        self._guard = threading.Lock()
+        self._worker = None
+        self._server = threading.Thread(target=self.listen, name="private-ingress", daemon=True)
+        self.seconds = seconds
+        self.accepted = self.rejected = self.sessions = self.ended = self.preflights = 0
+        self.video = self.audio = self.last_packet = self.failures = 0
+        self.failed_stage = None
+        self.video_tags = [] if lab else None
+        self.audio_tags = [] if lab else None
+
+    def __enter__(self):
+        self.listener = socket.socket()
+        try:
+            self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.listener.settimeout(.25)
+            self.listener.bind((self.address, self.port))
+            self.port = self.listener.getsockname()[1]
+            self.listener.listen(4)
+            self.until = time.monotonic() + self.seconds
+            self._server.start()
+        except BaseException:
+            self.listener.close()
+            raise
+        return self
+
+    def interrupt(self):
+        with self._guard:
+            if self._client is not None:
+                with suppress(OSError):
+                    self._client.shutdown(socket.SHUT_RDWR)
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.listener.close()
+        self._server.join(2)
+        self.interrupt()
+        if self._worker:
+            self._worker.join(7)
+            if self._worker.is_alive():
+                raise RuntimeError("Gateway did not stop")
+
+    def listen(self):
+        while not self.stop.is_set() and time.monotonic() < self.until:
+            try:
+                raw, remote = self.listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            if remote[0] != self.peer or self._worker and self._worker.is_alive():
+                self.rejected += 1
+                raw.close()
+                continue
+            self._worker = threading.Thread(target=self.serve, args=(raw,), name="private-publisher", daemon=True)
+            self._worker.start()
+        self.interrupt()
+
+    def serve(self, raw):
+        stage = "handshake"
+        authorized = False
+        # Bound total handshake time even if a peer trickles individual bytes.
+        deadline = threading.Timer(7, self.interrupt)
+        try:
+            with raw, ExitStack() as resources:
+                raw.settimeout(4)
+                raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                conn = resources.enter_context(self.context.wrap_socket(raw, server_side=True, do_handshake_on_connect=False))
+                with self._guard:
+                    self._client = conn
+                deadline.start()
+                conn.do_handshake()
+                stage = "authentication"
+                stream = resources.enter_context(conn.makefile("rb"))
+                incoming = authorize(conn, stream, self.lab, self._verifier, self.session,
+                                     lambda: self.until - time.monotonic())
+                if incoming is None:
+                    self.preflights += 1
+                    return
+                stage = "headers"
+                authorized = True
+                self.accepted += 1
+                output = None
+                next_update = 0
+                for kind, stamp, payload in packets(incoming):
+                    if self.stop.is_set() or time.monotonic() >= self.until:
+                        break
+                    if output is None:
+                        deadline.cancel()
+                        stage = "ownership"
+                        if self.instance.status()["publishers"] != 0:
+                            raise RuntimeError("Existing publisher")
+                        stage = "relay"
+                        output = resources.enter_context(LocalPublisher(self.instance.ingest,
+                            self.instance.owner.issue(), production=not self.lab))
+                        self.sessions += 1
+                        self.ready.set()
+                    stage = "media"
+                    output.forward(kind, stamp, payload)
+                    self.last_packet = time.monotonic()
+                    if self.last_packet >= next_update:
+                        # Authenticated receipt and two one-byte status hints.
+                        # No delivery or playback claim. Never sent downstream.
+                        send(conn, 4, b"LG" + bytes(delivery_hint(self.bridges.get(n))
+                                                    for n in ("youtube", "zap")))
+                        next_update = self.last_packet + 1
+                    if kind in (8, 9) and payload[1] == 1:
+                        if kind == 9:
+                            self.video += 1
+                        else:
+                            self.audio += 1
+                        if self.lab:
+                            bucket = self.video_tags if kind == 9 else self.audio_tags
+                            if len(bucket) >= 30000:
+                                raise ValueError("Private comparison limit")
+                            bucket.append(hashlib.sha256(payload).digest())
+        except (ConnectionError, EOFError, TimeoutError, OSError, ValueError, RuntimeError, StopIteration):
+            if not authorized:
+                self.rejected += 1
+            elif not self.stop.is_set() and stage != "media":
+                self.failed_stage = stage
+                self.failures += 1
+        finally:
+            deadline.cancel()
+            if deadline.is_alive():
+                deadline.join(1)
+            self.ready.clear()
+            with self._guard:
+                self._client = None
+            if authorized:
+                self.ended += 1

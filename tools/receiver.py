@@ -19,6 +19,9 @@ def flv_tag(kind, stamp, payload):
 
 
 class Receiver(Endpoint):
+    def accepts_app(self, options):
+        return options.get("app") == APP
+
     def __init__(self, bind, peer, directory, port=0):
         self.directory = Path(directory)
         self.route = "poc-" + secrets.token_hex(12)
@@ -45,7 +48,7 @@ class Receiver(Endpoint):
                     raise ValueError("Expected RTMP command")
                 msg = io.BytesIO(payload)
                 name, txn, obj = decode(msg), decode(msg), decode(msg)
-                if name == "connect" and not connected and isinstance(obj, dict) and obj.get("app") == APP:
+                if name == "connect" and not connected and isinstance(obj, dict) and self.accepts_app(obj):
                     connected = True
                     send(conn, 5, (2_500_000).to_bytes(4))
                     send(conn, 6, (2_500_000).to_bytes(4) + b"\x02")
