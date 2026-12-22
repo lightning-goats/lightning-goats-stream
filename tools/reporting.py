@@ -129,6 +129,10 @@ def decision(trial):
         unexpected.pop("location", None)
     if unexpected:
         failures.append("App or preview lifecycle error")
+    if components.get("wifiHintReleased") is False:
+        failures.append("Wi-Fi latency request was not released")
+    elif components.get("wifiHintHeld") and components.get("wifiHintReleased") is None:
+        missing.append("Wi-Fi latency request release")
     health = trial.get("health") or {}
     if health.get("same_process") is False or health.get("anrs") or health.get("crashes"):
         failures.append("G1 process replacement, ANR or crash")
@@ -307,7 +311,7 @@ def describe_trial(trial):
         lines.append("- The Shield reported an unreliable presentation clock. EGL timing measures compositor latches.")
     if hardware.get("serverWaitLimitNs") is not None:
         lines.append(f"- GLES reported GL_MAX_SERVER_WAIT_TIMEOUT of {hardware['serverWaitLimitNs']} ns. "
-                     "This is a driver capability, not a measured wait.")
+                     "This driver limit does not measure time spent waiting.")
     if trial.get("observation"):
         observation = trial["observation"]
         lines.append(f"- Operator observed TV picture {text_value(observation.get('visible'))}, "
@@ -324,10 +328,13 @@ def describe_trial(trial):
         ("Scheduled source decimations", counters.get("scheduledDecimation")),
         ("Extra source callbacks per latch, total", counters.get("decimated")),
         ("Frames dropped by preview", counters.get("previewDropped")),
+        ("TV ready / read fence timeouts", f"{text_value(counters.get('previewReadyTimeout'))} / "
+                                         f"{text_value(counters.get('previewReadTimeout'))}"),
         ("Nested ADTS headers removed", counters.get("adtsUnits")),
         ("Audio timeline resets", counters.get("audioDiscontinuities")),
         ("Audio preroll evictions", counters.get("audioPrerollEvictions")),
         ("RTSP / RTMP retries", f"{counters.get('rtspRetries')} / {counters.get('publishRetries')}"),
+        ("Publisher overflows", counters.get("publishOverflows")),
     ])]
     if trial["segments"]:
         lines += ["", f"Independently decoded {sum(s['decoded_video'] for s in trial['segments']):,} AVC frames "
@@ -404,6 +411,33 @@ def describe_trial(trial):
             start = mode["from_first_media_s"]
             lines.append(f"| {start}–{start + mode['seconds']} | {mode['submitted_swaps']} | "
                          f"{mode['status_samples']} | {mode['unexpected_status']} | {mode['consistent']} |")
+    writes = trial.get("steady", {}).get("device", {}).get("publisher_writes", {})
+    if writes or hardware.get("wifiHintHeld") is not None:
+        lines += ["", "### Publisher and Wi-Fi", "",
+                  "The latency request records Android lock state. Actual radio behavior is unknown.", ""]
+        measurements = [
+            ("Wi-Fi latency request held at startup", hardware.get("wifiHintHeld")),
+            ("Request released", hardware.get("wifiHintReleased")),
+        ]
+        if hardware.get("sendQueueLimit"):
+            measurements += [
+                ("Send queue capacity (packets)", hardware["sendQueueLimit"]),
+                ("Highest observed queue depth at enqueue (packets)", hardware.get("sendQueueHighWater")),
+            ]
+        lines += table(measurements)
+        if writes:
+            lines += ["", "The queue enforces a two-second age limit. The one-second arrival limit still applies. "
+                      "Each timed operation sends one AVC packet and any preceding AAC packets. "
+                      "Periodic samples cover every 30th slot. Counts also include slow calls between samples "
+                      "and interrupted writes.", ""]
+            lines += table([
+                ("Periodic samples", writes["samples"]),
+                ("Periodic p95 (ms)", writes["sampled_ms"].get("p95")),
+                ("Calls taking at least 50 ms", writes["at_least_50_ms"]),
+                ("Calls taking more than one second", writes["over_one_second"]),
+                ("Longest slow call (ms)", writes["slowest_ms"]),
+                ("Longest slow call (program slot)", writes["slowest_slot"]),
+            ])
     texture = trial.get("steady", {}).get("device", {}).get("texture_timing", {})
     if texture:
         lines += ["", "### Image acquisition", "",

@@ -51,6 +51,22 @@ class MediaSuite(unittest.TestCase):
         with self.assertRaises(ValueError):
             reconnect_records(parts, arrivals[:1])
 
+    def test_publisher_write_timing_counts_all_slow_calls_without_skewing_samples(self):
+        with tempfile.TemporaryDirectory() as path:
+            (Path(path) / "events.csv").write_text(
+                "r,30,100,400,500\nr,55,200,600,700\n"
+                "n,29,0,4000000000\nn,30,1000,1501000\nn,31,0,50000000\n"
+                "n,33,0,1000000000\nn,52,0,1245000000\nn,60,0,4400000000\n")
+            events = read_events(Path(path))
+            writes = device_window(events, 30, 30)["publisher_writes"]
+        self.assertEqual(writes["samples"], 1)
+        self.assertEqual(writes["sampled_ms"]["p95"], 1.5)
+        self.assertEqual(writes["at_least_50_ms"], 3)
+        self.assertEqual(writes["over_one_second"], 1)
+        self.assertEqual(writes["slowest_slot"], 52)
+        self.assertEqual(writes["slowest_ms"], 1245)
+        self.assertIsNone(device_window(events, 30, 1)["publisher_writes"]["slowest_ms"])
+
     def test_texture_timing_pairs_stages_of_same_acquisition(self):
         with tempfile.TemporaryDirectory() as path:
             (Path(path) / "events.csv").write_text(

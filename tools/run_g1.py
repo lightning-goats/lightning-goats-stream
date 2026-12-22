@@ -81,7 +81,9 @@ def route(device, transport):
 
 
 def memory(device):
-    data = device.shell("dumpsys", "meminfo", PACKAGE, timeout=6)
+    # Collect from the system without asking the measured process to dump
+    # its heap and perturb its GC cadence during the run.
+    data = device.shell("dumpsys", "meminfo", "--local", PACKAGE, timeout=6)
     result = {}
     for key, label in (("pssKb", "TOTAL PSS"), ("rssKb", "TOTAL RSS"), ("graphicsKb", "Graphics"),
                        ("javaKb", "Java Heap"), ("nativeKb", "Native Heap")):

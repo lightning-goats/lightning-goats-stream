@@ -28,7 +28,7 @@ def summary(values):
 
 
 def read_events(directory):
-    groups = {key: [] for key in ("i", "e", "p", "r", "l", "t", "d", "a", "q", "g")}
+    groups = {key: [] for key in ("i", "e", "p", "r", "l", "t", "d", "a", "q", "g", "n")}
     event_file = directory / "events.csv"
     if event_file.exists():
         with event_file.open() as fp:
@@ -381,6 +381,21 @@ def device_window(events, start_slot, slots):
                                    for slot, _, start, _ in render if slot in encoded])
     result["slow_latches_ms"] = summary([(end - start) / 1e6 for slot, start, end in events["l"]
                                           if start_slot <= slot < start_slot + slots])
+    writes = events.get("n")
+    if writes is not None and len(writes):
+        selection = writes[(writes[:, 0] >= start_slot) & (writes[:, 0] < start_slot + slots)]
+        if len(selection):
+            durations = selection[:, 2] - selection[:, 1]
+            regular = durations[selection[:, 0] % 30 == 0]
+            slow = durations >= 50_000_000
+            longest = np.argmax(durations)
+            result["publisher_writes"] = {
+                "samples": len(regular), "sampled_ms": summary(regular / 1e6),
+                "at_least_50_ms": int(np.count_nonzero(slow)),
+                "over_one_second": int(np.count_nonzero(durations > 1_000_000_000)),
+                "slowest_ms": round(int(durations[longest]) / 1e6, 3) if slow.any() else None,
+                "slowest_slot": int(selection[longest, 0]) if slow.any() else None,
+            }
     stage = events.get("g")
     if stage is not None and len(stage):
         selection = stage[(stage[:, 0] >= start_slot) & (stage[:, 0] < start_slot + slots)]
@@ -579,7 +594,8 @@ def analyze_trial(directory):
         "rtspAudio", "rtspChannels", "rtspAudioRate", "parameterSets",
         "displayPresentSupported", "presentClockRejected", "latchTimeSupported", "sdp",
         "requestedDecoder", "requestedEncoder",
-        "sourceAdjustmentUs", "supervisedUpload", "playoutLeadUs"
+        "sourceAdjustmentUs", "supervisedUpload", "playoutLeadUs", "wifiHintHeld", "wifiHintReleased",
+        "sendQueueLimit", "sendQueueHighWater"
     )}
     counters = ("configuredEncoder", "configuredDecoder", "latched", "rendered", "swaps", "sentVideo", "sentAudio",
                 "missed", "repeats", "sourceGaps", "decimated", "scheduledDecimation",

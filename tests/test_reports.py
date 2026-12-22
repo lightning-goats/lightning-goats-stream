@@ -56,8 +56,21 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(decision(trial)["limits"], ["Reduced TV preview 1280×720"])
         components.update(previewWidth=1920, previewHeight=1080)
         self.assertEqual(decision(trial)["decision"], "PASS")
+        components["wifiHintHeld"] = True
+        self.assertEqual(decision(trial)["decision"], "UNVERIFIED")
+        components["wifiHintReleased"] = False
+        self.assertEqual(decision(trial)["decision"], "FAIL")
+        components["wifiHintReleased"] = True
+        self.assertEqual(decision(trial)["decision"], "PASS")
         trial["steady"]["preview"]["surface_gap_ms"] = 501
         self.assertEqual(decision(trial)["decision"], "FAIL")
+
+    def test_memory_sampling_uses_only_scoped_system_counts(self):
+        device = Mock()
+        device.shell.return_value = "Graphics: 6000\nNative Heap: 30200\nTOTAL PSS: 104000 TOTAL RSS: 209000"
+        self.assertEqual(run_g1.memory(device), {"graphicsKb": 6000, "nativeKb": 30200,
+                                                 "pssKb": 104000, "rssKb": 209000})
+        device.shell.assert_called_once_with("dumpsys", "meminfo", "--local", run_g1.PACKAGE, timeout=6)
 
     def test_egl_telemetry_supersedes_duplicate_display_polls(self):
         control = Mock()
