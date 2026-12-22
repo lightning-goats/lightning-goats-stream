@@ -137,6 +137,60 @@ def receiver_latency(events, clock, ids, video):
             "delay_change_ms": round(float(trend), 2)}
 
 
+def reconnect_records(parts, arrivals):
+    """Join pixel observations by index only. Keep separate RTMP time domains intact."""
+    if len(parts) != len(arrivals) or any(len(p["ids"]) != len(a["v"]) for p, a in zip(parts, arrivals)):
+        raise ValueError("Cannot correlate all decoded frames to their connections")
+    received = {kind: [row for segment in arrivals for row in segment[kind]] for kind in ("v", "a")}
+    received["connections"] = arrivals
+    joined = {key: np.concatenate([p[key] for p in parts]) for key in ("ids", "changed", "sources")}
+    joined.update(states=[], frames=0)
+    transitions = []
+    prior = None
+    for index, (part, segment) in enumerate(zip(parts, arrivals)):
+        for state in part["states"]:
+            joined["states"].append(dict(state, index=joined["frames"] + state["index"], connection=index))
+        joined["frames"] += len(part["ids"])
+        if not segment["v"]:
+            continue
+        if prior is not None:
+            last_slot, last_arrival = prior
+            next_slot = int(part["ids"][0])
+            transitions.append({
+                "new_connection": index, "last_slot": last_slot, "next_slot": next_slot,
+                "missing_slots": next_slot - last_slot - 1,
+                "arrival_gap_ms": round(1000 * (segment["v"][0][0] - last_arrival), 3),
+                "first_new_pts_ms": segment["v"][0][1],
+            })
+        prior = int(part["ids"][-1]), segment["v"][-1][0]
+    return joined, received, transitions
+
+
+def connection_window(connections, kind, begin, end):
+    """Use host monotonic time across reconnects. Never subtract PTS across a reset."""
+    rows, per_connection, key_intervals = [], [], []
+    for index, segment in enumerate(connections):
+        part = [packet for packet in segment[kind] if begin <= packet[0] < end]
+        if not part:
+            continue
+        rows.extend(part)
+        per_connection.append(dict(packet_summary(part), connection=index))
+        keys = [row[1] for row in part if row[3]]
+        key_intervals.extend(np.diff(keys) / 1000)
+    result = {"packets": len(rows), "connections": per_connection}
+    if len(rows) < 2:
+        return rows, result
+    duration = max(.001, rows[-1][0] - rows[0][0])
+    result.update(arrival_rate=round((len(rows) - 1) / duration, 4),
+                  kbps=round(sum(r[2] for r in rows[1:]) * 8 / duration / 1000, 2),
+                  max_arrival_gap_ms=span_ms(np.asarray([r[0] for r in rows])),
+                  max_pts_gap_ms=max((p["max_pts_gap_ms"] for p in per_connection if "max_pts_gap_ms" in p),
+                                     default=None))
+    if kind == "v":
+        result.update(key_median_s=percent(key_intervals, 50), key_max_s=percent(key_intervals, 100))
+    return rows, result
+
+
 def arrival_interruptions(events, samples, ids, arrivals, warmup, duration):
     """Compare wire silences to the adjacent output slots, independent of clock offset."""
     video = arrivals["v"]
@@ -146,8 +200,15 @@ def arrival_interruptions(events, samples, ids, arrivals, warmup, duration):
     output = {}
     for key in ("v", "a"):
         rows = arrivals[key]
+        boundaries = set()
+        if "connections" in arrivals:
+            boundaries = set(np.cumsum([len(part[key]) for part in arrivals["connections"]]) - 1)
+
+        def elapsed(row):
+            return row[0] - video[0][0] if boundaries else row[1] / 1000
+
         breaks = [(b[0] - a[0], i) for i, (a, b) in enumerate(zip(rows, rows[1:]))
-                  if b[0] - a[0] > 1 and warmup * 1000 <= a[1] and b[1] < (warmup + duration) * 1000]
+                  if b[0] - a[0] > 1 and warmup <= elapsed(a) and elapsed(b) < warmup + duration]
         output[key + "_over_one_second"] = len(breaks)
         if key != "v":
             continue
@@ -162,7 +223,9 @@ def arrival_interruptions(events, samples, ids, arrivals, warmup, duration):
                        and s["hostNs"] - s["rttNs"] / 2 <= b[0] * 1e9), default=None)
             worst.append({
                 "after_first_arrival_s": round(a[0] - video[0][0], 3),
-                "arrival_gap_ms": round(interval * 1000, 2), "wire_pts_gap_ms": b[1] - a[1],
+                "arrival_gap_ms": round(interval * 1000, 2),
+                "wire_pts_gap_ms": None if i in boundaries else b[1] - a[1],
+                "new_connection": i in boundaries,
                 "adjacent_slots": [left, right],
                 "encoder_gap_ms": (round((encoder[right] - encoder[left]) / 1e6, 3)
                                    if left in encoder and right in encoder else None),
@@ -347,14 +410,22 @@ def window(meta, events, surface, clock, analysis, arrival, left, seconds):
         result["preview"], observed = display_window(events, surface, clock, start_slot, slots, meta)
     if not arrival or not analysis or not analysis["frames"]:
         return result
-    left_ms = left * 1000
-    end_ms = (left + seconds) * 1000
-    video = [row for row in arrival["v"] if left_ms <= row[1] < end_ms]
-    audio = [row for row in arrival["a"] if left_ms <= row[1] < end_ms]
-    result["video"] = packet_summary(video)
-    result["audio"] = packet_summary(audio)
-    pts = analysis["stamps"]
-    pick = (pts >= left) & (pts < left + seconds)
+    if "connections" in arrival:
+        result["reconnected"] = True
+        begin = arrival["v"][0][0] + left
+        end = begin + seconds
+        video, result["video"] = connection_window(arrival["connections"], "v", begin, end)
+        _, result["audio"] = connection_window(arrival["connections"], "a", begin, end)
+        pick = np.fromiter((begin <= row[0] < end for row in arrival["v"]), dtype=bool)
+    else:
+        left_ms = left * 1000
+        end_ms = (left + seconds) * 1000
+        video = [row for row in arrival["v"] if left_ms <= row[1] < end_ms]
+        audio = [row for row in arrival["a"] if left_ms <= row[1] < end_ms]
+        result["video"] = packet_summary(video)
+        result["audio"] = packet_summary(audio)
+        pts = analysis["stamps"]
+        pick = (pts >= left) & (pts < left + seconds)
     ids = analysis["ids"][pick]
     if not len(ids):
         return result
@@ -371,8 +442,9 @@ def window(meta, events, surface, clock, analysis, arrival, left, seconds):
         result.update(source_id_repeats=int(np.count_nonzero(steps == 0)),
                       source_id_jumps=int(np.count_nonzero(steps > 1)),
                       source_ids_skipped=int(np.sum(np.maximum(steps - 1, 0))),
-                      source_unique_fps=round((1 + np.count_nonzero(steps)) / seconds, 4),
-                      av=flash_tone(analysis["flashes"], analysis["tones"], left, left + seconds))
+                      source_unique_fps=round((1 + np.count_nonzero(steps)) / seconds, 4))
+        if not result.get("reconnected"):
+            result["av"] = flash_tone(analysis["flashes"], analysis["tones"], left, left + seconds)
     if len(analysis["changed"]):
         result["camera_motion_proxy_fps"] = round(int(analysis["changed"][pick].sum()) / seconds, 4)
     states = [s for s in analysis["states"] if pick[s["index"]] and s["slot"] in observed and
@@ -525,7 +597,7 @@ def analyze_trial(directory):
         result["status_rtt_ms"] = summary([s["rttNs"] / 1e6 for s in samples])
         result["status_max_gap_ms"] = span_ms(np.asarray([s["hostNs"] for s in samples]) / 1e9)
     result["segments"] = []
-    arrivals = []
+    arrivals, decoded_parts = [], []
     analysis = None
     result["analyzed_all"] = True
     for i, _ in enumerate(meta.get("captures", [])):
@@ -533,6 +605,7 @@ def analyze_trial(directory):
             segment, received, decoded = verify_capture(directory, i, meta)
             result["segments"].append(segment)
             arrivals.append(received)
+            decoded_parts.append(decoded)
             if i == 0:
                 analysis = decoded
             if not segment["exact_counts"]:
@@ -556,7 +629,14 @@ def analyze_trial(directory):
     if meta["id"] == "E":
         result["faults"] = faults(directory, meta, arrivals, samples, events)
         return result
-    args = (meta, events, surface, clock, analysis, arrivals[0] if arrivals else None)
+    received = arrivals[0] if arrivals else None
+    if len(meta.get("captures", [])) > 1:
+        if result["analyzed_all"]:
+            analysis, received, result["reconnections"] = reconnect_records(decoded_parts, arrivals)
+        else:
+            # An incomplete decode cannot establish cross-session slot identity.
+            analysis = received = None
+    args = (meta, events, surface, clock, analysis, received)
     if meta["warmup"]:
         result["warmup_metrics"] = window(*args, 0, meta["warmup"])
     result["steady"] = window(*args, meta["warmup"], meta["seconds"])
@@ -572,7 +652,7 @@ def analyze_trial(directory):
             [s for s in samples if 0 <= s["hostNs"] / 1e9 - meta["first"] < meta["seconds"]],
             [m for m in json_lines(directory / "memory.jsonl") if 0 <= m["at"] < meta["seconds"]])
     if analysis and arrivals:
-        result["interruptions"] = arrival_interruptions(events, samples, analysis["ids"], arrivals[0],
+        result["interruptions"] = arrival_interruptions(events, samples, analysis["ids"], received,
                                                        meta["warmup"], meta["seconds"])
     if meta["id"] in ("A", "C", "D"):
         memory = json_lines(directory / "memory.jsonl")

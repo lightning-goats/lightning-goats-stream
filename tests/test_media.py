@@ -11,14 +11,46 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_transport import check
 from device import RunError
 from fixture import generate, nested_adts
-from measurements import (arrival_interruptions, comparison_mode, device_window, display_window,
-                          preview_stages, read_events, receiver_latency, trend_row)
+from measurements import (arrival_interruptions, comparison_mode, connection_window, device_window,
+                          display_window, preview_stages, read_events, receiver_latency, reconnect_records,
+                          trend_row, window)
 from reporting import check_window
 from run_g1 import trial_plan
 from wire import decode_qr, decoded, flash_tone, packet_summary, span_ms, TEST_CODES
 
 
 class MediaSuite(unittest.TestCase):
+    def test_unplanned_reconnect_keeps_raw_pts_and_all_frames(self):
+        parts = [{"ids": np.array([i, i + 1]), "sources": np.array([]), "changed": np.array([True, True]),
+                  "states": [{"index": 0, "slot": i}]} for i in (0, 60)]
+        arrivals = [{"v": [(t, 0, 70000, 1), (t + .033, 33, 8100, 0)], "a": []} for t in (20, 22)]
+        combined, records, transitions = reconnect_records(parts, arrivals)
+        self.assertEqual(combined["frames"], 4)
+        self.assertEqual([s["index"] for s in combined["states"]], [0, 2])
+        self.assertEqual(transitions[0]["missing_slots"], 58)
+        self.assertEqual(transitions[0]["arrival_gap_ms"], 1967)
+        rows, stats = connection_window(arrivals, "v", 20, 23)
+        self.assertEqual([row[1] for row in rows], [0, 33, 0, 33])
+        self.assertEqual(stats["max_pts_gap_ms"], 33)
+        self.assertEqual(stats["max_arrival_gap_ms"], 1967)
+        self.assertIsNone(stats["key_max_s"])
+        self.assertNotIn("media_rate", stats)
+        gaps = arrival_interruptions({"e": []}, [], combined["ids"], records, 0, 3)
+        self.assertIsNone(gaps["worst_video"][0]["wire_pts_gap_ms"])
+        self.assertTrue(gaps["worst_video"][0]["new_connection"])
+        events = {"r": np.empty((0, 4))}
+        report = window({"preview": False}, events, {}, [], combined, records, 0, 3)
+        self.assertEqual(report["distinct_program"], 4)
+        self.assertEqual(report["missing_slots"], 86)
+        self.assertEqual(report["camera_motion_proxy_fps"], 1.3333)
+        failures, missing = [], []
+        check_window(report, {"preview": False, "encode": True, "source": {"track": "12"}}, failures, missing)
+        self.assertIn("Unexpected publisher reconnect", failures)
+        self.assertIn("steady video arrival gap above one second", failures)
+        self.assertEqual(window({"preview": False}, events, {}, [], combined, records, 2, 1)["distinct_program"], 2)
+        with self.assertRaises(ValueError):
+            reconnect_records(parts, arrivals[:1])
+
     def test_texture_timing_pairs_stages_of_same_acquisition(self):
         with tempfile.TemporaryDirectory() as path:
             (Path(path) / "events.csv").write_text(

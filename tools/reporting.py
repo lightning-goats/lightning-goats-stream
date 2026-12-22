@@ -31,7 +31,16 @@ def check_window(window, trial, failures, missing, *, timed=False):
     preview = window.get("preview", {})
     fixture = trial["source"]["track"] == "fixture"
     interval = "first 5 min" if window.get("seconds") == 300 else "steady"
-    if trial["encode"]:
+    if trial["encode"] and window.get("reconnected"):
+        failures.append("Unexpected publisher reconnect")
+        for kind, stream in (("video", video), ("audio", audio)):
+            if (stream.get("max_arrival_gap_ms") or 0) > 1000:
+                failures.append(f"{interval} {kind} arrival gap above one second")
+        if window.get("missed_pct", 100) >= .5:
+            failures.append(f"{interval} missed at least 0.5% of slots")
+        if timed:
+            missing.append("Uninterrupted flash/tone timeline")
+    elif trial["encode"]:
         if not video.get("media_rate"):
             missing.append("Receiver timeline")
             return
@@ -130,7 +139,8 @@ def decision(trial):
             missing.append("Independent decode")
         if name != "E" and len(segments) > 1:
             failures.append("Unexpected publisher reconnect")
-        for s, header in zip(segments, trial.get("captures") or []):
+        for index, s in enumerate(segments):
+            header = trial["captures"][s.get("index", index)]
             check_segment(s, header, trial["source"].get("audio") != "absent", failures)
     if name in ("smoke", "camera-smoke"):
         missing.append("Short smoke only")
@@ -344,6 +354,26 @@ def describe_trial(trial):
         removed = [str(rule["port"]) for rule in trial["runtime_rules"] if rule.get("removed")]
         if removed:
             lines += ["", "Verified removal of paired-device TCP rules on " + ", ".join(removed) + "."]
+    if trial.get("reconnections"):
+        lines += ["", "### Publish timeline resets", "",
+                  "This run fails continuity. Counts and rates across connections use original host arrival times. "
+                  "PTS and key intervals are checked within individual connections. Media rate and PTS drift "
+                  "across resets are unknown. Slot jumps come from the decoded counter. No timestamp was rewritten.",
+                  "", "| Connection | Last slot | Next slot | Missing slots | Arrival gap (ms) | New PTS (ms) |",
+                  "|---:|---:|---:|---:|---:|---:|"]
+        for change in trial["reconnections"]:
+            cells = [text_value(change[k]) for k in ("new_connection", "last_slot", "next_slot", "missing_slots",
+                                                     "arrival_gap_ms", "first_new_pts_ms")]
+            lines.append("| " + " | ".join(cells) + " |")
+        lines += ["", "| Connection | Video frames | Audio units | Valid initial IDR | Max video gap (ms) | "
+                  "Media fps | AVC kb/s | Longest key interval (s) |", "|---:|---:|---:|---|---:|---:|---:|---:|"]
+        for segment in trial["segments"]:
+            timing = segment["video_packets"]
+            header = trial["captures"][segment["index"]]
+            cells = [segment["index"], segment["decoded_video"], segment["decoded_audio"], header["first_idr"],
+                     timing.get("max_arrival_gap_ms"), timing.get("media_rate"), timing.get("kbps"),
+                     timing.get("key_max_s")]
+            lines.append("| " + " | ".join(map(text_value, cells)) + " |")
     if "warmup_metrics" in trial:
         lines += describe_window("Warm-up excluded from the gates", trial["warmup_metrics"])
     if "five_minutes" in trial:
