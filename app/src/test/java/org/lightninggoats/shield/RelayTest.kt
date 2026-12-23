@@ -67,6 +67,22 @@ class RelayTest {
         assertThrows(IllegalArgumentException::class.java) { LabConfig.confirmed(confirmed, session) }
     }
 
+    @Test fun openEndedOffersRequireThePairedStationAndFreshConfirmation() {
+        val site = profile("10.0.0.4", "10.0.0.2")
+        for (flags in listOf(7, 15)) {
+            val session = plan(site, false, flags, -1)
+            assertTrue(session.openEnded && session.current)
+            val camera = LabConfig(JSONObject().put("fixture", false).put("source", "10.0.0.3")
+                .put("user", "fixture").put("password", "test").put("overlay", "http://10.0.0.2:8000/overlay.html"))
+            assertTrue(LabConfig.confirmed(camera, session).broadcast)
+            assertThrows(IllegalArgumentException::class.java) { LabConfig.confirmed(camera, session) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { plan(profile(), true, 3, -1) }
+        assertThrows(IllegalArgumentException::class.java) { plan(site, false, 7, 0) }
+        assertThrows(IllegalArgumentException::class.java) { plan(site, false, 3, -1) }
+        assertThrows(IllegalArgumentException::class.java) { LabConfig(JSONObject().put("limit", -1)) }
+    }
+
     @Test fun strictIdentityAndGrantBounds() {
         val local = profile()
         val site = profile("10.0.0.4", "10.0.0.2")
@@ -119,7 +135,7 @@ class RelayTest {
     }
 
     @Test fun extendedTimestampsAreRepeatedOnEachContinuationForLongRuns() {
-        for (stamp in listOf(0, 0xfffffe, 0xffffff, 0x1000000, 43_200_000)) {
+        for (stamp in listOf(0, 0xfffffe, 0xffffff, 0x1000000, 43_200_000, 64_800_000)) {
             val data = ByteArray(9000) { it.toByte() }
             val out = ByteArrayOutputStream()
             DataOutputStream(out).writeChunks(6, 9, 1, stamp, data, 4096)

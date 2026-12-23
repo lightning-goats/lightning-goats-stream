@@ -81,7 +81,7 @@ internal class Delivery(
     fun checkExpiry() {
         val current = active ?: return
         val plan = current.config.relay ?: return
-        if (plan.remaining <= 0) synchronized(this) {
+        if (!plan.openEnded && plan.remaining <= 0) synchronized(this) {
             if (active === current) pause(true)
         }
     }

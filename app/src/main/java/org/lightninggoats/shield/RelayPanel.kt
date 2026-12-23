@@ -201,12 +201,13 @@ internal class RelayPanel(
                 val warning = if (plan.plaintext) "\nWarning — zap.stream uses unencrypted RTMP." else ""
                 result = "review"
                 reviewDialog = true
+                val duration = if (plan.openEnded) "Until stopped or camera lost"
+                    else "Up to " + ((plan.remaining + 59) / 60) + " min"
                 val action = if (resuming) "Resume" else "Start"
                 question(if (lab) "$action private stream?" else "Send to " + plan.destinations + "?",
                     if (lab) "Two private test receivers on the laptop. No provider connection or posts."
                     else "This can start a public broadcast. Camera audio is on even when the TV is muted.\n\n" +
-                        "1080p30   •   HTML overlay   •   Up to " + ((plan.remaining + 59) / 60) +
-                        " min\n" + notes + warning + "\n\nKeep Lightning Goats open. Press OK for controls.",
+                        "1080p30   •   HTML overlay   •   $duration\n" + notes + warning + "\n\nKeep Lightning Goats open. Press OK for controls.",
                     if (lab) "$action test" else "$action broadcast", 55) {
                     if (plan.current && (lab || !held) && canReview(lab)) {
                         finish("confirmed")

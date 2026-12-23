@@ -62,7 +62,7 @@ def edge():
     ctx.load_verify_locations(cadata=read_private(root / "observer.pem").decode("ascii"))
     with exclusive(root), tempfile.TemporaryDirectory(dir=root) as tmp:
         work = Path(tmp)
-        if Path("/run/lightning-goats-relay/window.json").exists():
+        if not (root / "hold.json").is_file():
             raise ValueError("Session armed")
         generate_identity(work, LOOPBACK, lab=True)
         with ExitStack() as stack:
@@ -176,7 +176,7 @@ def main():
     os.umask(0o077)
     media, expected = fixture()
     status = invoke("lg1", "station-status")
-    if status["requested"] or status["armed"] or status["publisher"] or not status["fresh"]:
+    if not status["held"] or status["armed"] or status["publisher"] or not status["fresh"]:
         raise RuntimeError("Station unavailable")
     with subprocess.Popen(remote_program("lg1"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           stdin=subprocess.DEVNULL, bufsize=0) as lg:

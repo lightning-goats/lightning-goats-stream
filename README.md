@@ -5,7 +5,7 @@ Open **Lightning Goats Stream** in Apps on the NVIDIA SHIELD TV Pro. Look for th
 | On the remote | Result |
 |---|---|
 | OK during preview | Open the local controls. The focused button is orange. |
-| Go live… | Check the displayed destinations and time limit. Cancel has initial focus. Choose Start broadcast deliberately. |
+| Go live… | Check the displayed destinations and audio policy. Cancel has initial focus. Choose Start broadcast deliberately. |
 | Pause streaming or Play/Pause while sending | Disconnect both destinations. Keep the camera, HTML and local audio running. |
 | Resume… | Check the relay again and confirm a fresh send. A provider may treat the interruption as a new broadcast. |
 | Mute TV or Unmute TV | Change local sound. The broadcast still contains the camera audio. |
@@ -19,7 +19,7 @@ The Shield reads a single RTSP/TCP stream, decodes it in hardware, composites th
 
 ## Installed station
 
-Use [the permanent station runbook](docs/station.md). Check `./tools/stream status` first. The relay starts in standby. After daylight camera power-up verify the private picture and sound, check public status, arm a finite window from Fedora, then confirm on the TV. `./tools/stream disarm` closes the window. Pairing and the reusable YouTube key survive a normal reboot.
+Use [the permanent station runbook](docs/station.md). The paired relay stays ready across restarts. After daylight camera power-up verify the private picture and sound and confirm **Go live… → Start broadcast** on the TV. No laptop or daily timer is required. Stop on the TV or let sustained camera loss end the session. A new camera power-up never starts video automatically.
 
 ## Run from Fedora
 

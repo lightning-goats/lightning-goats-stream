@@ -154,7 +154,7 @@ def dispatch(role, action, data, ready):
     if role == "lg1" and action in ("youtube-status", "youtube-set", "youtube-clear"):
         from .trial import trial_key
         return trial_key(root, action, data)
-    if role == "lg1" and action in ("station-status", "youtube-save", "arm", "disarm"):
+    if role == "lg1" and action in ("station-status", "youtube-save", "release", "disarm"):
         from .station_service import operate
         return operate(root, action, data)
     if role == "home" and action == "monitor-status" and not data:

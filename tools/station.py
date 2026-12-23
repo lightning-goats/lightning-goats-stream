@@ -242,7 +242,7 @@ def youtube(action):
 def state():
     edge = invoke("lg1", "station-status")
     home = invoke("home", "monitor-status")
-    for data, keys in ((edge, "paired pending requested fresh publisher armed youtube zap plaintext_zap"),
+    for data, keys in ((edge, "paired pending held fresh publisher armed youtube zap plaintext_zap"),
                        (home, "fresh authoritative live notes goal synced error")):
         if set(data) != set(keys.split()) or not all(type(v) is bool for v in data.values()):
             raise RunError("Unexpected station status")
@@ -262,7 +262,7 @@ def provider_status():
             report["zap"] == "no_live_event" and not report["pending"])
 
 
-def permanent(command, minutes):
+def permanent(command):
     import time
     if command == "status":
         state()
@@ -291,25 +291,19 @@ def permanent(command, minutes):
                 done |= event["step"] == expected
             if not done or job.wait(timeout=5):
                 raise RunError("HOME did not complete the operation")
-    elif command in ("arm", "disarm"):
-        arm = command == "arm"
-        if arm:
+    elif command in ("release", "disarm"):
+        hold = command == "disarm"
+        if not hold:
             edge, home = state()
-            if not (minutes and 2 <= minutes <= 720 and all(edge[k] for k in ("fresh", "paired", "youtube", "zap"))
-                    and not any(edge[k] for k in ("requested", "armed", "publisher")) and home["fresh"]
-                    and home["authoritative"] and not home["error"] and not home["live"] and provider_status()):
-                raise RunError("Check duration, pairing, providers and HOME before arming")
-            if edge["plaintext_zap"]:
-                print("Warning: LG1 sends media and the ingest key to zap.stream over plaintext RTMP.")
-            if not sys.stdin.isatty() or input(f"Arm YouTube, zap.stream, camera audio and Nostr notes for {minutes} minutes? [y/N] ").lower() != "y":
-                raise RunError("Cancelled")
-        if invoke("lg1", command, {"minutes": minutes} if arm else {}) != {"requested": arm}:
+            if not edge["held"] or edge["publisher"] or not edge["fresh"] or not provider_status():
+                raise RunError("Review the maintenance hold and existing activity")
+        if invoke("lg1", command) != {"held": hold}:
             raise RunError("Station request failed")
         for _ in range(8):
             time.sleep(2)
             status = invoke("lg1", "station-status")
-            if status.get("fresh") and status.get("armed") is arm and status.get("requested") is arm:
-                print("Ready for TV confirmation" if arm else "LG1 confirmed standby")
+            if status.get("fresh") and status.get("armed") is not hold and status.get("held") is hold:
+                print("LG1 on maintenance hold" if hold else "Ready for TV confirmation")
                 return
         raise RunError("Change not confirmed. Check station status.")
 
@@ -317,8 +311,7 @@ def permanent(command, minutes):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="Lightning Goats Stream operator tools")
-    operations = ("status", "youtube-save", "sync-zap", "signer-check", "public-status", "arm", "disarm")
-    parser.add_argument("--minutes", type=int)
+    operations = ("status", "youtube-save", "sync-zap", "signer-check", "public-status", "release", "disarm")
     parser.add_argument("command", choices=operations + ("setup", "stage", "link", "probe", "youtube-set",
                                              "youtube-status", "youtube-clear", "test-window", "enroll", "trial"))
     parser.add_argument("--accept-plaintext-zap-once", action="store_true",
@@ -326,10 +319,8 @@ def main():
     args = parser.parse_args()
     if args.accept_plaintext_zap_once and args.command != "trial":
         parser.error("Plaintext approval applies only to this trial")
-    if args.minutes is not None and args.command != "arm":
-        parser.error("Only arm accepts --minutes")
     if args.command in operations:
-        permanent(args.command, args.minutes)
+        permanent(args.command)
     elif args.command == "setup":
         setup()
     elif args.command == "stage":

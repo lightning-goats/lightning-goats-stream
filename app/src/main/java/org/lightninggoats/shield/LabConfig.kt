@@ -78,7 +78,7 @@ internal class LabConfig private constructor(json: JSONObject, val relay: RelayP
         require(port in 1..65535 && path.matches(Regex("""/[a-zA-Z0-9_/-]{1,96}""")) && !path.contains("//"))
         require(!fixture || (port == LAB_PORT && path == "/fixture" && camera == sink))
         val maximum = if (!fixture && (!encode || broadcast) && overlay != null) 43200 else 4200
-        require(maxSeconds in 1..maximum && width in 160..3840 && height in 120..2160)
+        require((maxSeconds in 1..maximum || maxSeconds == -1 && relay?.openEnded == true) && width in 160..3840 && height in 120..2160)
         require(!localMux || (encode && maxSeconds <= 150))
         require(!checkCodes || (overlay != null && (publish || relay?.lab == true) && sink.isLoopbackAddress))
         require(user.length <= 256 && password.length <= 256)

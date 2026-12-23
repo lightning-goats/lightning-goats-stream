@@ -1,17 +1,25 @@
 # Lightning Goats Stream · qualification and operator checks
 
-**Installed on the NVIDIA SHIELD TV Pro** · [Debug APK](../evidence/20261222T230811Z-tv/tested.apk) · [checksum](../evidence/20261222T230811Z-tv/tested.apk.sha256) · [operator guide](operator.md). The installed APK and both private test archives have SHA-256 `99f18cbc933afda302038d497ab23cfe13a2bd1a11f4deda19ce5fd42e3a1dc3`.
+**Ready on the paired Shield. Off air.** [Installed debug APK](../app/build/distributions/lightning-goats-stream-1.1-debug.apk) · [checksum](../app/build/distributions/lightning-goats-stream-1.1-debug.apk.sha256) · [operator guide](operator.md). SHA-256 `8bdbc9407d340c532b91cedd3537232c5fa4f445a876421877dbffea703c39a9`.
+
+### TV-only startup · 23 December 2026
+
+- The [updated LG1 release](../evidence/stage-lg1-61c3bd7dd245321c.json) automatically serves the paired TV. The [host audit](../evidence/station-tv-ready.json) shows both hosts healthy, no publisher or signing activity and the previous services active. LG1 restarted ready with zero provider connections. Maintenance hold and release were tested. The media and status ports bind to WireGuard. Dedicated nginx binds to loopback. No other production units were restarted.
+- The [Shield update](../evidence/tv-always-ready.json) preserved the camera and pairing and passed the isolated canary. All 35 Android tests per variant and 88 host tests passed. Lint had only the existing ChromeOS ABI warning. An 18-hour timestamp was tested, without a full 18-hour run. In the [repeat private host rehearsal](../evidence/20261223T123355Z-station.json) both sinks matched all 240 AVC frames and 345 audio units. Public provider acceptance, notes and full-day operation remain unverified.
+- Use the [TV steps](station.md) after camera power-up. No daily arming, laptop or automatic broadcast. TV confirmation is still required. The first candidate is pending real acceptance by both destinations.
+
+**Earlier private test build** · [APK](../evidence/20261222T230811Z-tv/tested.apk) · [checksum](../evidence/20261222T230811Z-tv/tested.apk.sha256). Both prior TV and dual archives use SHA-256 `99f18cbc933afda302038d497ab23cfe13a2bd1a11f4deda19ce5fd42e3a1dc3`.
 
 **G1 measured · FAIL for both simultaneous profiles.** The [decision and raw links](../evidence/g1-720-preview.md) cover all five experiments on the operator's SHIELD TV Pro. The operator requested the foreground product, a supervised two-minute trial and [deferred performance work](performance.md). The trial is separate from production cutover. Keep all existing services intact.
 
 ### Permanent host setup · 23 December 2026
 
-**[Standby verified](../evidence/station-standby.json). First public broadcast UNVERIFIED.** The operator approved persistent services, narrowly scoped firewall allowances, camera audio, the Basic plaintext provider hop and continued use of the existing encrypted Lightning Goats announcement client. HOME and LG1 confirmed private Shield pairing on the TV. The installed debug APK matches the checksum above.
+**[Standby verified](../evidence/station-standby.json). First public broadcast UNVERIFIED.** The operator approved persistent services, narrowly scoped firewall allowances, camera audio, the Basic plaintext provider hop and continued use of the existing encrypted Lightning Goats announcement client. HOME and LG1 confirmed private Shield pairing on the TV. This earlier installation was subsequently updated.
 
 - [HOME bundle](../evidence/stage-home-8f822a8356646297.json) and [LG1 bundle](../evidence/stage-lg1-cca3a9546bd40932.json) passed offline verification. The two HOME units and the LG1 relay were enabled and active. HOME authenticated LG1's idle state. The single HOME source-specific allowance and the two LG1 allowances in both runtime and permanent configuration were verified. Existing nginx and the HOME bunker and receive services were preserved.
 - The operator entered the permanent YouTube key. HOME verified the authorized client, signed the read-only account request and handed the approved Basic route to LG1 over mutual TLS. One account lookup failed before a successful retry. LG1 confirmed both keys configured and owner-only. The dedicated production nginx syntax check passed. The candidate remains pending until both providers acknowledge actual media. No purchase, media ingest, public note or goal was initiated.
 - [Private host rehearsal](../evidence/20261223T121814Z-station.json) passed with eight seconds of 1080p synthetic AVC/AAC over WireGuard from HOME. LG1 used an isolated nginx prefix and two TLS sinks. Each returned 240 video frames and 345 audio packets identical to the input. Fedora independently decoded both without corruption. Two early attempts failed on a missing test receiver size constant, corrected before this check. The rehearsal covers the host media path. TV pairing exercised Shield through HOME to LG1 separately. A full paired-camera provider run remains outstanding.
-- 87 host tests and [31 disposable watcher checks](../evidence/20261223T122028Z-watcher.json) passed. Before daylight the operator confirmed the camera was powered down. The overlay was reachable. Verify video and sound after power-up. Follow the [station runbook](station.md) and leave the station disarmed until the intended broadcast.
+- 87 host tests and [31 disposable watcher checks](../evidence/20261223T122028Z-watcher.json) passed. Before daylight the operator confirmed the camera was powered down. The overlay was reachable. Verify video and sound after power-up. The later TV-only update supersedes the manual arming step.
 
 ### Foreground product checks · 22 December 2026
 

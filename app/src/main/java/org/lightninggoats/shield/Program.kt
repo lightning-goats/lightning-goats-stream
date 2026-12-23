@@ -17,7 +17,7 @@ import java.util.concurrent.locks.LockSupport
 
 internal class Program(
     private val config: LabConfig, private val directory: File,
-    private val browserHost: BrowserHost, interactive: Boolean, private val completed: (Program) -> Unit
+    private val browserHost: BrowserHost, private val interactive: Boolean, private val completed: (Program) -> Unit
 ) {
     val stats = Stats()
     val muted = AtomicBoolean(true)
@@ -183,11 +183,10 @@ internal class Program(
             var lastSlot = -1L
             var lastImage = 0L
             var previousStamp = Long.MIN_VALUE
-            // A broadcast window limits the publisher. It never cuts short
-            // the operator's private view when the stream is paused.
-            val window = if (config.broadcast) 43200 else config.maxSeconds
-            val deadline = started + window * 1_000_000_000L
-            while (running.get() && System.nanoTime() < deadline) {
+            // Saved TV sessions end on Stop, Exit or camera loss. Only
+            // diagnostic runs use the host timer. Delivery enforces timed offers.
+            val duration = config.maxSeconds * 1_000_000_000L
+            while (running.get() && (interactive || System.nanoTime() - started < duration)) {
                 publisher?.checkExpiry()
                 if (publisher?.sending == true && encoder == null) {
                     enableEncoder()

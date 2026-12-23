@@ -1,4 +1,4 @@
-"""Supervised production services. Boot and restart always return to standby."""
+"""Supervised production services. Always available for paired TV confirmation unless held."""
 import json
 import os
 from pathlib import Path
@@ -49,69 +49,71 @@ def route_handler(root):
                 not all(isinstance(x, str) and x for x in fields.values())):
             return
         with exclusive(root):
-            if (RUNTIME / "window.json").exists():
+            if not held(root) and configured(root):
                 return
             stage_route(root, "zap", fields["key"], fields["endpoint"])
         conn.sendall(OK)
     return receive
 
 
+def held(root):
+    return os.path.lexists(root / "hold.json")
+
+
+def configured(root):
+    from .routes import Routes, validate
+    return (root / "publisher.json").is_file() and set(validate(Routes(root, MODULE).current())) == {"youtube", "zap"}
+
+
 def operate(root, action, data):
     from .routes import Routes, redacted
-    runtime = private_dir(RUNTIME)
-    request = runtime / "window.json"
+    private_dir(RUNTIME)
+    hold = root / "hold.json"
     if action == "disarm" and not data:
-        request.unlink(missing_ok=True)
-        return {"requested": False}
+        store_private(hold, {"reason": "operator"})
+        return {"held": True}
     routes = Routes(root, MODULE)
     if action == "station-status" and not data:
         status = redacted(routes.current())
         health = load_json(root / "health.json") if (root / "health.json").exists() else {}
         return {"paired": (root / "publisher.json").is_file(),
-                "pending": routes.candidate.is_file(), "requested": request.exists(),
+                "pending": routes.candidate.is_file(), "held": held(root),
                 "fresh": 0 <= time.time() - health.get("observed_at", 0) < 15,
                 "publisher": bool(health.get("publisher")), "armed": bool(health.get("armed")),
                 "youtube": status["youtube"]["enabled"], "zap": status["zap"]["enabled"],
                 "plaintext_zap": status["zap"]["transport"] == "PLAINTEXT"}
     with exclusive(root):
-        if request.exists():
-            raise ValueError("Disarm first")
+        if not held(root) and configured(root):
+            raise ValueError("Place relay on maintenance hold first")
         if action == "youtube-save" and set(data) == {"key"}:
             if not isinstance(data["key"], str) or not data["key"]:
                 raise ValueError("A replacement key is required")
             stage_route(root, "youtube", data["key"])
             return {"saved": True}
-        if action == "arm" and set(data) == {"minutes"}:
-            minutes = data["minutes"]
-            if type(minutes) is not int or not 2 <= minutes <= 720:
-                raise ValueError("Invalid supervised duration")
+        if action == "release" and not data and held(root):
             if set(routes.check(routes.current())) != {"youtube", "zap"}:
                 raise ValueError("Both providers required")
             load_json(root / "publisher.json")
-            store_private(request, {"end": time.monotonic() + minutes * 60})
-            return {"requested": True}
+            hold.unlink()
+            return {"held": False}
     raise ValueError("Unsupported operation")
 
 
 def standby(root, net):
     from .edge import run_relay
-    request = private_dir(RUNTIME) / "window.json"
-    request.unlink(missing_ok=True)
+    private_dir(RUNTIME)
     local, peer = net["local"], net["peer"]
     while True:
         with PublisherStatus(root, local, peer, lambda: IDLE, route=route_handler(root)) as status:
-            while not request.exists():
+            while held(root) or not configured(root):
                 if not status.thread.is_alive():
                     raise RuntimeError("Status listener stopped")
                 store_private(root / "health.json", {"armed": False, "publisher": False,
                                                      "observed_at": int(time.time())})
                 time.sleep(2)
-        try:
-            with exclusive(root):
-                remaining = int(load_json(request)["end"] - time.monotonic())
-                run_relay(root, MODULE, local, peer, remaining, True, keep=request.exists)
-        finally:
-            request.unlink(missing_ok=True)
+        with exclusive(root):
+            if not held(root) and configured(root):
+                run_relay(root, MODULE, local, peer, None, True, keep=lambda: not held(root))
 
 
 def run(role, job):

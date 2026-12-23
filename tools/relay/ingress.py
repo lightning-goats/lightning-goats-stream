@@ -114,7 +114,7 @@ def packets(incoming):
     last = {8: -1, 9: -1}
     ready = False
     for kind, sid, stamp, data in incoming:
-        if kind not in (8, 9) or sid != 1 or stamp <= last[kind] or stamp > 43_200_000:
+        if kind not in (8, 9) or sid != 1 or stamp <= last[kind] or stamp > 0xffffffff:
             raise ValueError("Only ordered media is accepted")
         if kind == 9:
             if len(data) < 10 or data[0] not in (0x17, 0x27) or data[1:5] != b"\1\0\0\0":
@@ -158,12 +158,13 @@ def delivery_hint(bridge):
 class Gateway:
     """One authenticated publisher and no queue of deferred sessions."""
     def __init__(self, root, address, peer, verifier, instance, *, lab, seconds, bridges, notes=False, port=None,
-                 media_cap=None):
+                 media_cap=None, permitted=None):
         self.address = local_address(address, lab=lab)
         self.peer = local_address(peer, lab=lab)
         self.lab = lab
         if (not re.fullmatch("[0-9a-f]{64}", verifier) or instance.production == lab or
-                not 1 <= seconds <= (600 if lab else 43200) or not lab and address == peer):
+                (seconds is None and (lab or not notes or media_cap is not None)) or
+                (seconds is not None and not 1 <= seconds <= (600 if lab else 43200)) or not lab and address == peer):
             raise ValueError("Invalid receiver scope")
         self.port = (0 if lab else PORT) if port is None else port
         if (not lab and self.port != PORT) or (lab and self.port and not 20000 <= self.port <= 65535):
@@ -188,6 +189,7 @@ class Gateway:
         if media_cap is not None and (type(media_cap) is not int or not 6 <= media_cap <= 120):
             raise ValueError("Invalid test broadcast limit")
         self.media_cap = media_cap
+        self.permitted = permitted
         self.first_publish = None
         self.accepted = self.rejected = self.sessions = self.ended = self.preflights = 0
         self.video = self.audio = self.last_packet = self.failures = 0
@@ -203,7 +205,7 @@ class Gateway:
             self.listener.bind((self.address, self.port))
             self.port = self.listener.getsockname()[1]
             self.listener.listen(4)
-            self.until = time.monotonic() + self.seconds
+            self.until = float("inf") if self.seconds is None else time.monotonic() + self.seconds
             self._server.start()
         except BaseException:
             self.listener.close()
@@ -217,6 +219,9 @@ class Gateway:
                     self._client.shutdown(socket.SHUT_RDWR)
 
     def remaining(self):
+        # Reserved signed -1 on the wire. An expired finite grant stays zero.
+        if self.seconds is None:
+            return 0xffffffff
         return min(self.media_cap or self.seconds, self.until - time.monotonic())
 
     def limit_publication(self):
@@ -287,6 +292,8 @@ class Gateway:
                         if self.instance.status()["publishers"] != 0:
                             raise RuntimeError("Existing publisher")
                         stage = "relay"
+                        if self.permitted is not None:
+                            self.permitted.set()
                         output = resources.enter_context(LocalPublisher(self.instance.ingest,
                             self.instance.owner.issue(), production=not self.lab))
                         self.sessions += 1
@@ -320,6 +327,8 @@ class Gateway:
             deadline.cancel()
             if deadline.is_alive():
                 deadline.join(1)
+            if self.permitted is not None:
+                self.permitted.clear()
             self.ready.clear()
             with self._guard:
                 self._client = None

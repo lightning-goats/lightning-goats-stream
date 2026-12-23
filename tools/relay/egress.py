@@ -71,11 +71,12 @@ class Bridge:
     Each bridge has independent deadlines and TCP flow control. Reject
     unverified TLS with no automatic downgrade. Never log protocol bytes.
     """
-    def __init__(self, target, *, mock_ca=None, operator_armed=False):
+    def __init__(self, target, *, mock_ca=None, operator_armed=False, permitted=None):
         if (not isinstance(target, Target) or target.lab != (mock_ca is not None)
                 or target.lab == operator_armed or type(operator_armed) is not bool):
             raise ValueError("Route and arming scope do not agree")
         self.target = target
+        self.permitted = permitted
         self.context = client_context(mock_ca) if target.tls else None
         self.port = None
         self.stop = None
@@ -140,7 +141,7 @@ class Bridge:
         return await asyncio.open_connection(host, port, limit=65536, **options)
 
     async def connection(self, reader, local):
-        if self.active is not None or self.stop.is_set():
+        if self.active is not None or self.stop.is_set() or (self.permitted and not self.permitted.is_set()):
             local.close()
             return
         self.active = asyncio.current_task()

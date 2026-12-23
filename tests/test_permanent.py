@@ -64,20 +64,33 @@ class Permanent(unittest.TestCase):
         self.assertTrue(current["pending"])
         self.assertNotIn("placeholder", str(current))
         self.assertFalse((self.root/"accepted.json").exists())
-        with self.assertRaises(FileNotFoundError):
-            self.operate("arm", minutes=60)
+        self.assertFalse(service.configured(self.root))
         store_private(self.root/"publisher.json", {"version":1,"sha256":"a"*64,"paired_at":1})
-        for bad in (0,1,721,False,"5"):
-            with self.assertRaises(ValueError):
-                self.operate("arm",minutes=bad)
-        self.operate("arm",minutes=60)
-        deadline = load_json(self.runtime/"window.json")["end"]
-        self.assertAlmostEqual(deadline - time.monotonic(),3600,delta=2)
+        self.assertTrue(service.configured(self.root))
+        self.assertFalse(service.held(self.root))
         with self.assertRaises(ValueError):
             self.operate("youtube-save", key="different-placeholder")
         with exclusive(self.root):
-            self.assertEqual(self.operate("disarm"), {"requested":False})
-        self.assertFalse(self.operate("station-status")["requested"])
+            self.assertEqual(self.operate("disarm"), {"held": True})
+        self.assertTrue(self.operate("station-status")["held"])
+        self.assertTrue((self.root / "hold.json").exists())
+        self.operate("youtube-save", key="different-placeholder")
+        self.assertEqual(self.operate("release"), {"held": False})
+        self.assertFalse(service.held(self.root))
+
+    def test_always_ready_offer_and_late_packets(self):
+        from relay.ingress import Gateway, packets, HEAD
+        gw = Gateway.__new__(Gateway)
+        gw.seconds = gw.media_cap = gw.first_publish = None
+        gw.until = float("inf")
+        gw.limit_publication()
+        self.assertEqual(gw.remaining().to_bytes(4), bytes([255])*4)
+        self.assertEqual(gw.until, float("inf"))
+        v = bytes.fromhex("17000000000164001fff000000000000")
+        a = bytes.fromhex("af001210")
+        idr = bytes.fromhex("17010000000000000165")
+        parts = [(18,1,0,HEAD),(9,1,0,v),(8,1,0,a),(9,1,0,idr),(9,1,64800000,idr)]
+        self.assertEqual(list(packets(iter(parts)))[-1][1],64800000)
 
     def test_stale_monitor_and_counterfeit_route(self):
         store_private(self.root/"monitor.json", {"observed_at":0,"signal":"unknown","goal":False,

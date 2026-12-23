@@ -279,7 +279,7 @@ class ProtocolTests(Private):
         changes = [(0, (18, 1, 0, HEAD + b"custom")), (1, (8, 1, 0, video)),
                    (2, (8, 1, 0, b"\xaf\0\xff\xff")), (3, (8, 1, 37, valid[3][-1])),
                    (4, (9, 1, 0, delta)), (4, (9, 1, 10, iframe)),
-                   (5, (9, 1, 0, delta)), (5, (9, 1, 43_200_001, delta)),
+                   (5, (9, 1, 0, delta)), (5, (9, 1, 0x1_0000_0000, delta)),
                    (5, (9, 2, 34, delta)), (5, (20, 1, 34, b"play"))]
         for index, replacement in changes:
             with self.subTest(change=index), self.assertRaises(ValueError):

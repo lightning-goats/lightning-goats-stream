@@ -153,14 +153,18 @@ internal class RelayGrant(val identity: RelayIdentity, val token: String) {
  * restart or route change invalidates any outstanding confirmation. */
 internal class RelayPlan(val grant: RelayGrant, private val session: ByteArray, seconds: Int) {
     private val inspectedNs = System.nanoTime()
-    private val untilNs = inspectedNs + TimeUnit.SECONDS.toNanos(seconds.toLong())
+    // Only a paired station can issue the open-ended offer. A timed
+    // offer reaching zero must never be interpreted as open-ended.
+    val openEnded = seconds == -1
     val lab get() = grant.identity.laboratory
     val flags = session.u8(0)
     val destinations = routeDescription(flags)
     val notes = flags and 4 != 0
     val plaintext = flags and 8 != 0
-    val remaining: Int get() = TimeUnit.NANOSECONDS.toSeconds(untilNs - System.nanoTime()).toInt()
-    val current get() = remaining > 5 && System.nanoTime() - inspectedNs <= 60_000_000_000L
+    private val durationNs = TimeUnit.SECONDS.toNanos(seconds.toLong())
+    val remaining: Int get() = if (openEnded) -1 else
+        TimeUnit.NANOSECONDS.toSeconds(durationNs - (System.nanoTime() - inspectedNs)).toInt()
+    val current get() = (openEnded || remaining > 5) && System.nanoTime() - inspectedNs <= 60_000_000_000L
     private var used = false
 
     @Synchronized fun consume() {
@@ -169,7 +173,7 @@ internal class RelayPlan(val grant: RelayGrant, private val session: ByteArray, 
     }
 
     init {
-        require(session.size == 17 && seconds in 6..43200)
+        require(session.size == 17 && (seconds in 6..43200 || openEnded && !lab && flags in setOf(7, 15)))
         require(!lab || (flags == 3 && seconds <= 600))
     }
 
