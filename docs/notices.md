@@ -1,6 +1,6 @@
 # Licensing and third-party notices
 
-The project follows the [Lightning Goats license](../LICENSE) from the [pinned organization repository](https://github.com/lightning-goats/lightning-goats/blob/b2e2768f8350a8f5e627f6322cdd898b9e354d39/LICENSE), `LicenseRef-MITNC-1.0`. Upstream components retain their respective licenses. No code, branding assets, signing material or runtime credentials from the deployed systems were copied into the app.
+The project follows the [Lightning Goats license](../LICENSE) from the [pinned organization repository](https://github.com/lightning-goats/lightning-goats/blob/b2e2768f8350a8f5e627f6322cdd898b9e354d39/LICENSE), `LicenseRef-MITNC-1.0`. Upstream components retain their respective licenses. The app uses the operator-supplied Lightning Goats PNG unchanged. The launcher lettering uses Montserrat outlines under the [SIL Open Font License](../app/src/main/assets/licenses/MONTSERRAT-OFL.txt). Redistribution of the brand requires the appropriate rights.
 
 | Component | Role | Applicable material |
 |---|---|---|
@@ -14,3 +14,5 @@ The project follows the [Lightning Goats license](../LICENSE) from the [pinned o
 The APK includes the project license and runtime notices in `assets/licenses/`. The native timing query calls the platform EGL implementation. No video codec library is bundled. The emergency debug build uses Maven's Android 11 API jar only at compile time.
 
 Fedora dependencies run separately and are not in the APK. See [FFmpeg licensing](https://ffmpeg.org/legal.html), [PyAV](https://github.com/PyAV-Org/PyAV), [NumPy](https://numpy.org/doc/stable/license.html), [Pillow](https://pillow.readthedocs.io/en/stable/about.html#license), [python-qrcode](https://github.com/lincolnloop/python-qrcode) and [ZXing-C++](https://github.com/zxing-cpp/zxing-cpp). The Python wheel set, SDK, Gradle caches, debug signer and camera evidence remain outside version control.
+
+The separate host bundles include the upstream licenses for [nostr-stream](https://github.com/lightning-goats/nostr-stream/tree/ea2095eb80aa337e62e53a9fa9efda194f841cc8), [nginx](https://nginx.org/LICENSE), [nginx-rtmp-module](https://github.com/arut/nginx-rtmp-module/tree/6c7719d0ba32e00b563ec70bd43dad11960fa9c4) and [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) as applicable. The adapter generator and relay build script record the modifications. These components do not ship in the Android package.

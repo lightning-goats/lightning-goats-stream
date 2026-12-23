@@ -1,10 +1,25 @@
-# Lightning Goats Shield · G1
+# Lightning Goats Stream
 
-A private Android TV experiment for the NVIDIA SHIELD TV Pro. It takes one RTSP/TCP session, decodes H.264 or HEVC to an external GLES texture, draws the 1080p program once, and shares that result with a detachable TV preview and a hardware AVC encoder. Fedora receives and verifies the compressed AVC and AAC stream independently.
+Open **Lightning Goats Stream** in Apps on the NVIDIA SHIELD TV Pro. Look for the orange goat logo. Select **Camera preview** to watch privately. The operator’s saved profile uses the camera’s 1080p track and the real HTML page alone. Start and resume of a real broadcast require a paired, armed relay and a confirmation on the TV.
 
-The Shield performs the entire broadcast workload. Fedora supplies a moving test chart for A, B and E. The real goat camera appears during C and D. Fedora records arriving media without re-encoding and decodes a private copy to measure what a viewer would see and hear. The selected 1080p YouTube target stays fixed when testing a lighter TV preview. The operator's overlay page is reserved privately for G2. G1 uses synthetic graphics with known values and timing.
+| On the remote | Result |
+|---|---|
+| OK during preview | Open the local controls. The focused button is orange. |
+| Go live… | Check the displayed destinations and time limit. Cancel has initial focus. Choose Start broadcast deliberately. |
+| Pause streaming or Play/Pause while sending | Disconnect both destinations. Keep the camera, HTML and local audio running. |
+| Resume… | Check the relay again and confirm a fresh send. A provider may treat the interruption as a new broadcast. |
+| Mute TV or Unmute TV | Change local sound. The broadcast still contains the camera audio. |
+| Back | Close a dialog, settings or controls first. Back from a clean view or standby closes the task. Live exit requires confirmation. |
+| Exit | Release camera and codecs, then return to the launcher. A fresh launch starts off air. |
+| Settings → Hold broadcasts | Block live starts across launches until a manual release. Private preview stays available. |
 
-**Read [the current decision and evidence index](docs/status.md) before using this build.** The debug app starts idle. The only allowed publisher is the private G1 test sink. There are no production destinations, signing services, background watchers, management servers or camera settings operations.
+The Shield reads a single RTSP/TCP stream, decodes it in hardware, composites the WebView and camera at a shared 30 Hz target and encodes a single 1920×1080 AVC program with AAC. The encrypted stream passes through HOME to LG1. A separate nginx process on LG1 forwards the same media to YouTube and zap.stream. HOME checks publisher activity and owns Nostr signing and publication. Fedora provides setup, test supervision and independent playback checks. No part of the broadcast needs a Fedora transcode or the OBS laptop.
+
+**Use the [operator guide](docs/operator.md) and [current evidence](docs/status.md).** This is a supervised foreground build. Leaving the Activity stops camera operation. Unattended, background and TV-off modes are unqualified. Private G1 test commands use a separate laboratory protocol and never start the real provider path.
+
+## Installed station
+
+Use [the permanent station runbook](docs/station.md). Check `./tools/stream status` first. The relay starts in standby. After daylight camera power-up verify the private picture and sound, check public status, arm a finite window from Fedora, then confirm on the TV. `./tools/stream disarm` closes the window. Pairing and the reusable YouTube key survive a normal reboot.
 
 ## Run from Fedora
 
@@ -54,9 +69,11 @@ Where the normal operator can change firewalld rules directly, an approved run c
 
 Keep the laptop awake. Collection and all-frame analysis take several hours. A includes the first five measured minutes and a thirty-minute flash/tone interval. B runs ten minutes each with preview, encoding and both. E detaches and reattaches ten times, opens the app's TV settings, briefly unmutes the synthetic tone, slows preview, and interrupts only the test endpoints. C measures the real 1080p stream for one hour. D measures the 1440p main stream downscaled to 1080p for fifteen minutes. A, B, C and D exclude a measured ten-second warm-up. When testing, `camera-smoke` or `faults` can isolate short failures.
 
-## TV controls
+## Private test controls
 
-For a manual session after building the APK, run `./tools/shield-poc preview` on Fedora, then select Start preview within two minutes. The host supplies the synthetic loopback fixture. This mode never encodes or publishes. `./tools/shield-poc check-controls` exercises the same buttons with D-pad key events while this package has focus.
+For a synthetic session, run `./tools/shield-poc preview` on Fedora, then select Test preview within two minutes. The host supplies the synthetic loopback fixture. This mode never encodes or publishes. `./tools/shield-poc check-controls` exercises the same buttons with D-pad key events while this package has focus.
+
+For two private mock destinations, use `./tools/shield-poc check-relay --profile fixture --seconds 45`. Use `./tools/shield-poc check-tv --profile fixture` for launcher, D-pad, audio, pause, cancel, resume, Back and Exit. Run with no other session in progress. Use a private camera profile only with the operator’s approval. Never navigate a live or already-paired session with camera test automation.
 
 The host starts each timed trial automatically. Center on the remote shows controls. Back hides settings or the panel. Stop releases the session. Detach preview removes the TV surface while the program continues. Local audio starts muted. The magenta and cyan strip belongs only to the TV. Program counters, QR values, clock, moving dot, progress and feed demo are intentionally encoded. Leaving the app stops visible or camera trials. The supervised synthetic encode-only interval may continue under the screen saver using a time-limited foreground upload with a Stop action.
 

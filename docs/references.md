@@ -1,6 +1,6 @@
 # Revision 1.1 compatibility notes
 
-Reviewed 22 December 2026. G1 uses a private Fedora sink. Deployment state and public audio policy are unverified. The operator's brief excludes server and production checks for this milestone. No HOME, LG1, Dell, Nostr, relay, public stream, vision or payment connection was made for this comparison.
+Historical G1 review on 22 December 2026. See the [later authorized station deployment](station.md) for current operation. G1 uses a private Fedora sink. Deployment state and public audio policy are unverified. The operator's brief excludes server and production checks for this milestone. No HOME, LG1, Dell, Nostr, relay, public stream, vision or payment connection was made for this comparison.
 
 ## Existing route and isolation
 
