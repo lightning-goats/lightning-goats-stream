@@ -16,3 +16,17 @@ __pycache__/
 *.hprof
 *.mp4
 *.flv
+/.aws/
+/.codex/
+/.agents/
+/lightning-goats-shield-fedora-agent-prompt.txt
+/lightning-goats-shield-master-goal.md
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.cred
+*.age
+*.srtpass

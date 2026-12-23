@@ -1,6 +1,8 @@
 # Lightning Goats Stream
 
-Open **Lightning Goats Stream** in Apps on the NVIDIA SHIELD TV Pro. Look for the orange goat logo. Select **Camera preview** to watch privately. The operator’s saved profile uses the camera’s 1080p track and the real HTML page alone. Start and resume of a real broadcast require a paired, armed relay and a confirmation on the TV.
+Open **Lightning Goats Stream** in Apps on the NVIDIA SHIELD TV Pro. Look for the orange goat logo. Select **Camera preview** to watch privately. The operator’s saved profile uses the camera’s 1080p track and the real HTML page alone. Starting or resuming a broadcast requires a paired relay and confirmation on the TV.
+
+The [preview release](https://github.com/lightning-goats/lightning-goats-stream/releases) includes the debug APK and its SHA-256 checksum. Camera profiles, pairing data, provider credentials and raw test recordings stay local. Paths under `evidence/` in the documentation refer to local test artifacts.
 
 | On the remote | Result |
 |---|---|
