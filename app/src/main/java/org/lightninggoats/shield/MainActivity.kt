@@ -64,6 +64,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var control: Control? = null
     private var managed = false
     private var fixtureControl = false
+    private var transfer: BroadcastTransfer.Session? = null
     private var supervisedUpload = false
     private var wifiHint: WifiManager.WifiLock? = null
     private var watchingWifi = false
@@ -82,6 +83,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         override fun run() {
             val current = program
             if (current != null && current.paused != lastPause && !ending) {
+                if (current.paused) {
+                    releaseTransfer()
+                    if (!foreground) end()
+                }
                 syncStreamControls()
                 if (current.paused) panel.visibility = View.VISIBLE
                 focusAction()
@@ -271,7 +276,34 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun startConfirmed(plan: RelayPlan) {
-        if (!canReview(plan.lab)) return
+        if (!canReview(plan.lab) || transfer != null) return
+        lateinit var session: BroadcastTransfer.Session
+        session = BroadcastTransfer.Session(plan.lab, {
+            check(transfer === session && plan.current && canReview(plan.lab))
+            startUpload(plan)
+        }, {
+            if (transfer === session) {
+                val active = session.active
+                releaseTransfer()
+                if (active) end()
+                status.setText(R.string.broadcast_unavailable)
+            }
+        })
+        transfer = session
+        try {
+            session.launch(this)
+        } catch (_: RuntimeException) {
+            releaseTransfer()
+            status.setText(R.string.broadcast_unavailable)
+        }
+    }
+
+    private fun releaseTransfer() {
+        transfer?.release(this)
+        transfer = null
+    }
+
+    private fun startUpload(plan: RelayPlan) {
         try {
             val current = program
             if (current != null) {
@@ -282,6 +314,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 check(!plan.lab && begin(LabConfig.confirmed(savedPreview(), plan), false))
             }
         } catch (_: Exception) {
+            releaseTransfer()
             status.setText(R.string.broadcast_unavailable)
         }
     }
@@ -310,6 +343,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun pauseStream() {
         if (program?.pause() != true) return
+        releaseTransfer()
         if (!attached) setPreview(true)
         showSettings(false)
         syncStreamControls()
@@ -420,6 +454,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             interactive = !byHost && !config.fixture && config.overlay != null) { finished ->
             runOnUiThread {
                 if (finished === program) {
+                    releaseTransfer()
                     releaseWifiHint()
                     if (supervisedUpload) stopService(Intent(this, FixtureTransfer::class.java))
                     supervisedUpload = false
@@ -484,6 +519,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun end() {
+        releaseTransfer()
         val current = program ?: return
         ending = true
         relay.cancel()
@@ -560,6 +596,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "start" -> ok.put("ok", begin(relay.diagnostic(request), true))
             "status" -> lastStats.sample().apply {
                 put("ok", true)
+                put("transferActive", transfer?.active == true)
+                put("foreground", foreground)
                 put("running", program != null)
                 put("cameraSaved", vault.exists)
                 put("broadcasting", broadcasting)
@@ -646,15 +684,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun onStart() {
         super.onStart()
         foreground = true
+        if (attached && screen.holder.surface.isValid) program?.attach(screen.holder.surface)
     }
     override fun onStop() {
         foreground = false
         exitDialog?.dismiss()
         relay.cancel()
         relay.disconnect()
-        releaseWifiHint()
         program?.stats?.increment("activityStops")
-        if (!supervisedUpload) end()
+        // Home, switching apps, and unconfirmed previews retain stop-on-leave.
+        // A sleeping display can detach the preview without ending the upload.
+        val sleeping = !getSystemService(PowerManager::class.java).isInteractive
+        if (sleeping && transfer?.active == true && program?.streaming == true && !ending) {
+            program?.attach(null)
+            setMute(true)
+            program?.stats?.increment("displaySleeps")
+        } else {
+            releaseWifiHint()
+            if (!supervisedUpload) end()
+        }
         super.onStop()
     }
     override fun onDestroy() {

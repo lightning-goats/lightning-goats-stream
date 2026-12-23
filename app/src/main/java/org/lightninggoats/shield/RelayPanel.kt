@@ -207,7 +207,7 @@ internal class RelayPanel(
                 question(if (lab) "$action private stream?" else "Send to " + plan.destinations + "?",
                     if (lab) "Two private test receivers on the laptop. No provider connection or posts."
                     else "This can start a public broadcast. Camera audio is on even when the TV is muted.\n\n" +
-                        "1080p30   •   HTML overlay   •   $duration\n" + notes + warning + "\n\nKeep Lightning Goats open. Press OK for controls.",
+                        "1080p30   •   HTML overlay   •   $duration\n" + notes + warning + "\n\nTV off can leave you live. Stop here before leaving.",
                     if (lab) "$action test" else "$action broadcast", 55) {
                     if (plan.current && (lab || !held) && canReview(lab)) {
                         finish("confirmed")

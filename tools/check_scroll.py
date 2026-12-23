@@ -30,7 +30,7 @@ will-change:transform}</style></head><body><div id="container"><div id="connecti
 <div id="qr-image" hidden><svg></svg></div><div id="bar"><span id="ticker"></span></div></div>
 <script src="/overlay.js"></script></body></html>"""
 SCRIPT = b"""const text = document.getElementById("ticker");
-text.textContent = "Scrolling text  |  camera motion  |  abcdefghijklmnopqrstuvwxyz  |  1234567890  ".repeat(30);
+text.textContent = "Scrolling text  |  camera motion  |  abcdefghijklmnopqrstuvwxyz  |  1234567890  ".repeat(140);
 let start;
 function frame(ms) {
   if (start === undefined) start=ms;

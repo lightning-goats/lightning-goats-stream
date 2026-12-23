@@ -12,7 +12,17 @@ Open **Apps → Lightning Goats Stream** using the orange goat icon. The [banner
 - **Stop and leave.** **Stop broadcast** releases the camera too. To leave, select **Exit**, or press Back through settings and controls until the activity closes. While live, confirm **Stop and exit**. Otherwise the first Back on a clean preview returns to Android TV. A new launch is off air. The [Android TV navigation conventions](https://developer.android.com/training/tv/get-started/navigation) underpin the focus and Back handling.
 - **Hold.** Settings → **Hold broadcasts** saves a local hold and pauses any real broadcast. Verify the hold before leaving the TV. **Release hold** permits manual confirmation again. It never starts a broadcast by itself.
 
-The foreground app is designed for supervised use. Keep it open and the Shield awake during the stream. Home, switching apps or device sleep can end the camera session. TV-off, full-day endurance, reboot recovery and unattended scheduling are unqualified. No service on the OBS laptop is required, activated or replaced.
+## Turning off the TV
+
+**Turning off the television can leave camera video and audio live.** To end a broadcast use **Stop broadcast** or **Stop and exit**, then verify both destinations are offline.
+
+1. On SHIELD TV Pro open **Settings → Device Preferences → Display & Sound → Power control**. Turn off **Sleep SHIELD → When TV powers off**. The similarly named input-change switch is separate. This device-wide setting also keeps the Shield awake when you turn off the TV outside the app.
+2. Confirm the broadcast on the TV and verify delivery before turning off the panel with the television's own remote. Keep the Shield powered. Avoid switching inputs, using Home or opening another app.
+3. Turn the TV back on to see the preview. If Android put the display to sleep, local sound resumes muted. Use **Unmute TV** if desired. Check relay status before assuming a stopped session needs a new start.
+
+Only a confirmed relay upload gets a foreground service, a Stop notification and a renewable partial CPU wake lock. Normal sleep detaches the TV surface and leaves the camera, HTML, encoder and upload running. Pause, Stop and termination release the service. A private preview or paused session stops on Android sleep. Process death, loss of power, force-stop and reboot cannot resume a stream automatically. No OBS laptop is needed.
+
+This is supervised operation on Android 11. The [Android foreground upload rules](https://developer.android.com/develop/background-work/services/fgs/service-types) and [Android 15 timeout](https://developer.android.com/develop/background-work/services/fgs/timeout) limit portability. Full-day endurance and actual system suspension remain unqualified.
 
 ## Before going live
 

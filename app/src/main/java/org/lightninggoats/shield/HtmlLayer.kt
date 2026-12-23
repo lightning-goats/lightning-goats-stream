@@ -70,7 +70,14 @@ internal class HtmlLayer(
         try {
             started = System.nanoTime()
             WebView.setWebContentsDebuggingEnabled(false)
-            val page = WebView(host.context)
+            // This browser's visible consumer is the encoder. A window
+            // visibility change only affects the separate TV preview. Keep
+            // animation callbacks active until the layer is explicitly closed.
+            val page = object : WebView(host.context) {
+                override fun onWindowVisibilityChanged(visibility: Int) {
+                    super.onWindowVisibilityChanged(if (closed) visibility else VISIBLE)
+                }
+            }
             browser = page
             page.isFocusable = false
             page.isClickable = false
