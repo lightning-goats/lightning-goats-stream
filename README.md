@@ -18,6 +18,8 @@ The [preview release](https://github.com/lightning-goats/lightning-goats-stream/
 
 The Shield reads a single RTSP/TCP stream, decodes it in hardware, composites the WebView and camera at a shared 30 Hz target and encodes a single 1920×1080 AVC program with AAC. The encrypted stream passes through HOME to LG1. A separate nginx process on LG1 forwards the same media to YouTube and zap.stream. HOME checks publisher activity and owns Nostr signing and publication. Fedora provides setup, test supervision and independent playback checks. No part of the broadcast needs a Fedora transcode or the OBS laptop.
 
+The [Shield and HOME vision plan](docs/vision-plan.md) covers private GPU benchmarks, goat recognition and safeguards for future name tags. Vision remains disabled.
+
 **Use the [operator guide](docs/operator.md) and [current evidence](docs/status.md).** This build supports [turning off the TV during a confirmed broadcast](docs/operator.md#turning-off-the-tv). Use Stop to go off air. Pressing Home or switching apps can end the broadcast. Full-day unattended operation remains unqualified. Private G1 test commands use a separate laboratory protocol and never start the real provider path.
 
 ## Installed station
