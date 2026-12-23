@@ -50,7 +50,8 @@ def public_status(root, bundle):
     os.environ.clear()
     os.environ.update(HOME=str(directory), PATH="/usr/local/bin:/usr/bin:/bin", LANG="C.UTF-8")
     def youtube():
-        state, _ = zap.youtube_state(directory)
+        from .announcement import youtube_lookup
+        state, _ = youtube_lookup(zap, directory)
         if state not in ("OFFLINE", "not_live", "post_live", "was_live", "is_live", "is_upcoming"):
             raise ValueError("Indeterminate YouTube status")
         return state

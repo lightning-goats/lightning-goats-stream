@@ -38,6 +38,8 @@ if not os.environ.get("NOSTR_SECRET_KEY","").startswith("bunker://"):
         with open(os.environ["TEST_EVENTS"],"a") as f:f.write(json.dumps(event)+"\\n")
     sys.exit(0 if ok and str(event["kind"])!=os.environ.get("TEST_LOST_ACK_KIND") else 1)
 if os.environ.get("NOSTR_CLIENT_KEY")!=os.environ["TEST_PRIVATE_KEY"]:sys.exit(6)
+if os.environ.get("TEST_ROUTE") and not os.environ["NOSTR_SECRET_KEY"].endswith(os.environ["TEST_ROUTE"]):
+    sys.exit(8)
 if len(args)%2 or any(a not in ("-k","-t","-c") for a in args[::2]):sys.exit(7)
 time.sleep(float(os.environ.get("TEST_SIGN_DELAY","0")))
 with open(os.environ["TEST_SIGN_CALLS"],"a") as f:f.write("sign\\n")
@@ -98,6 +100,16 @@ def check():
                     for kind in (1, 5, 9041):
                         self.assertEqual(len({e["id"] for e in recorded if e["kind"] == kind}), 1)
                     self.assertFalse(any(e["kind"] == 30311 for e in recorded))
+
+            def test_signer_route_independent_of_publication(self):
+                with tempfile.TemporaryDirectory() as d:
+                    home, events, env, command = self.deployment(d)
+                    env["TEST_ROUTE"] = env["STREAM_SIGNER_RELAYS"] = "signer.example"
+                    result = subprocess.run(command, env=env, capture_output=True, timeout=25)
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual({json.loads(line)["kind"] for line in events.read_text().splitlines()},
+                                     {1, 9041})
+                    self.assertNotIn("signer.example", Path(env["TEST_ATTEMPTS"]).read_text())
 
             def test_legacy_start_is_disabled(self):
                 with tempfile.TemporaryDirectory() as d:

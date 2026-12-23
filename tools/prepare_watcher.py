@@ -32,12 +32,24 @@ def watcher():
                         '''        if runtime and (Path(runtime) / "nostr-client-key").is_file():
             client = (Path(runtime) / "nostr-client-key").read_bytes()
         elif runtime and (Path(runtime) / "nostr-client").is_file():''')
+    text = replace_once(text, '        for relay in RELAYS:',
+                        '        for relay in getattr(self, "signing_relays", RELAYS):')
     text = replace_once(text, '"event", "--github", "--sec", bunker,', '"event",')
     text = replace_once(text, 'env=self.environment, timeout=10',
                         'env=dict(self.environment, NOSTR_SECRET_KEY=bunker), timeout=10')
     text = replace_once(text, 'str(home / ".local/bin/yt-dlp"), "--no-warnings"',
                         'str(Path(__file__).resolve().parent / "yt-dlp"), "--ignore-config", '
                         '"--no-plugin-dirs", "--js-runtimes", "node", "--no-warnings"')
+    text = replace_once(text, '        if result.returncode:\n            raise ZapError("Preparing the zap goal',
+                        '''        if result.returncode:
+            # Only report fixed stage names. Never log the child output.
+            for tag in ("verify", "publish", "denied", "invalid", "connect", "timeout", "sign"):
+                if b"stage-" + tag.encode() in result.stderr:
+                    print("announcement stage failed: " + tag, flush=True)
+                    break
+            else:
+                print("announcement stage failed: setup", flush=True)
+            raise ZapError("Preparing the zap goal''')
     return text.encode()
 
 
@@ -74,20 +86,35 @@ fi
                         '"$NAK" --connect-timeout 5s event \\')
     text = replace_once(text, "            timeout \\\n", '            NOSTR_SECRET_KEY="$bunker" timeout \\\n')
     text = replace_once(text, '        [[ -z "$output" ]] || printf \'%s\\n\' "$output"', '')
+    # Keep the signer's JSON separate from CLI progress and error messages.
+    text = replace_once(text, '                2>&1\n        )"', r'''                </dev/null 2> >(
+                    fail=$(cat)
+                    case "${fail,,}" in
+                        *denied*|*not\ allowed*|*unauthori*|*reject*|*forbidden*|*permission*) echo stage-denied >&2 ;;
+                        *invalid*|*malformed*|*unknown\ flag*) echo stage-invalid >&2 ;;
+                        *timeout*|*deadline*) echo stage-timeout >&2 ;;
+                        *connection*|*connect\ to*) echo stage-connect >&2 ;;
+                    esac
+                )
+        )"''')
+    text = replace_once(text, '"$NAK" --connect-timeout 5s event', '"$NAK" event')
+    text = replace_once(text, 'echo "NIP-46 timeout via', 'echo "stage-timeout NIP-46 timeout via')
+    text = replace_once(text, 'echo "nak failed via', 'echo "stage-sign nak failed via')
+    text = replace_once(text, 'echo "Publication failed via', 'echo "stage-publish Publication failed via')
     text = replace_once(text, '    export NOSTR_CLIENT_KEY',
                         '    [[ -n "$NOSTR_CLIENT_KEY" ]] || return 1\n    export NOSTR_CLIENT_KEY')
     text = replace_once(text, '    for relay in "${BUNKER_RELAYS[@]}"; do',
-                        '''    for relay in "${BUNKER_RELAYS[@]}"; do
-        if [[ -n "${STREAM_SIGNER_RELAYS:-}" && " $STREAM_SIGNER_RELAYS " != *" $relay "* ]]; then
-            continue
-        fi''')
+                        '''    if [[ -n "${STREAM_SIGNER_RELAYS:-}" ]]; then
+        read -ra BUNKER_RELAYS <<< "$STREAM_SIGNER_RELAYS"
+    fi
+    for relay in "${BUNKER_RELAYS[@]}"; do''')
     text = replace_once(text, '    [[ -s "$CLIENT_CRED" ]] || die "missing $CLIENT_CRED"',
                         '''    [[ -s "$CLIENT_CRED" ||
         ( -n "${CREDENTIALS_DIRECTORY:-}" && -s "$CREDENTIALS_DIRECTORY/nostr-client-key" ) ||
         ( -n "${CREDENTIALS_DIRECTORY:-}" && -s "$CREDENTIALS_DIRECTORY/nostr-client" ) ]] ||
         die "missing approved stream client"''')
     text = replace_once(text, '    if [[ -n "$cache" && ! -s "$cache" ]]; then',
-                        '''    printf '%s' "$signed" | python3 -I "$(dirname -- "$0")/check_event.py" "$cache_key" || return 1
+                        '''    printf '%s' "$signed" | python3 -I "$(dirname -- "$0")/check_event.py" "$cache_key" || { echo stage-verify >&2; return 1; }
     if [[ -n "$cache" && ! -s "$cache" ]]; then''')
     # A missed deletion acknowledgement must retry exactly the same event too.
     text = replace_once(text, 'if ! publish_stream_event \\', 'if ! publish_with_relays stream "retire-$video_id" \\')

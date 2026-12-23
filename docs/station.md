@@ -15,6 +15,12 @@ Use `./tools/stream status` to inspect the station and `./tools/stream public-st
 
 - Verify independently in YouTube Studio and zap.stream. Check motion, current HTML and ticker, legible QR codes, audio and synchronization. Run `./tools/stream status` again. A pending route becomes accepted only after both transports report publish acceptance and sustained sends for five seconds. The watcher stays disarmed during that initial check. If both destinations cannot be confirmed during 40 seconds of continuous sending, LG1 enters maintenance hold and retains a previous accepted configuration when available. Recheck the saved route flags before another attempt.
 - To check viewer playback from Fedora, run `.private/venv/bin/python tools/verify_provider.py`. This samples public HLS into memory and reports counts under `evidence/viewer-*.json`. It never pays a code. Payload comparisons use the last verified private dual-output frame. A newly rotated code needs a fresh reference. A missing public rendition, unsupported origin or lookup failure leaves playback unverified. Check viewer players directly.
+## Announcement discovery
+
+If the ordinary lookup cannot provide a usable live status, HOME checks the public Live tab for the pinned Lightning Goats channel. It requires a unique live card with matching content and watch IDs. For retirement the fallback requires an explicit archived card for the same ID. An empty page, a challenge or a different channel cannot authorize a post or retirement.
+
+The NIP-46 client uses HOME’s configured signing routes independently of public event discovery and publication. Preserve the private signed outbox and per-video markers across upgrades. If publication is delayed, check the announcer status and its fixed failure categories before attempting a manual post. Never paste signer output into a ticket.
+
 ## Status and recovery
 
 - `./tools/stream status` reports flags only. A fresh heartbeat confirms the service loop is running. `armed` permits a deliberate TV start. `publisher` means LG1 received the media. HOME's `live` signal also needs both recent provider sends and acceptance indications. These flags cannot prove viewer playback.
