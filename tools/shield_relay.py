@@ -152,7 +152,7 @@ def privacy(device, pid, lab, report):
 def sample(s):
     counters = ("receipts", "youtubeRoute", "zapRoute", "muted", "monitorSamples", "monitorErrors",
                 "monitorDrops", "monitorPartialWrites", "monitorQueueHighWater", "monitorShutdownStalled",
-                "managed", "broadcasting", "held", "relaySaved", "sentVideoBytes",
+                "managed", "broadcasting", "held", "relaySaved", "sentVideoBytes", "videoKbps", "targetVideoKbps",
                 "sendQueueHighWater", "publishOverflows", "rtspRetries", "preview", "testSession",
                 "streaming", "paused", "rtspSessions", "encoderStarts", "relayStarts", "relayPauses",
                 "streamProblem", "panelVisible", "exitVisible", "reviewVisible")

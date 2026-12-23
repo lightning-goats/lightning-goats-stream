@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from relay.edge import ready_to_commit
 from relay.egress import Bridge, Target, YOUTUBE
-from relay.ingress import (HEAD, OFFER, PREFLIGHT, SCENES, delivery_hint, keyframe,
+from relay.ingress import (ENVELOPE, HEAD, METADATA, OFFER, PREFLIGHT, SCENES, delivery_hint, keyframe,
                            packets, route_flags)
 from relay.nginx import nginx_text
 from relay.ownership import Ownership
@@ -276,6 +276,16 @@ class ProtocolTests(Private):
         valid = [(18, 1, 0, HEAD), (9, 1, 0, video), (8, 1, 0, audio),
                  (8, 1, 0, b"\xaf\x01\x00"), (9, 1, 0, iframe), (9, 1, 34, delta)]
         self.assertEqual(len(list(packets(iter(valid)))), len(valid))
+        from relay.rtmp import amf
+        for rate in (3000, 4000, 5000, 6800):
+            header = ENVELOPE + amf({**METADATA, "videodatarate": rate})
+            stream = [(18, 1, 0, header)] + valid[1:]
+            self.assertEqual(list(packets(iter(stream)))[0], (18, 0, header))
+        for override in ({"videodatarate": 5001}, {"videodatarate": "5000"},
+                         {"framerate": 60}, {"extra": True}):
+            header = ENVELOPE + amf({**METADATA, **override})
+            with self.assertRaises(ValueError):
+                list(packets(iter([(18, 1, 0, header)] + valid[1:])))
         changes = [(0, (18, 1, 0, HEAD + b"custom")), (1, (8, 1, 0, video)),
                    (2, (8, 1, 0, b"\xaf\0\xff\xff")), (3, (8, 1, 37, valid[3][-1])),
                    (4, (9, 1, 0, delta)), (4, (9, 1, 10, iframe)),

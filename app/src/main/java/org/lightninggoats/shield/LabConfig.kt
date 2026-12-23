@@ -19,17 +19,26 @@ internal fun privateIp(host: String, loopback: Boolean): InetAddress {
     return address
 }
 
-internal class LabConfig private constructor(json: JSONObject, val relay: RelayPlan?) {
-    constructor(json: JSONObject) : this(json, null)
+internal enum class VideoRate(val kbps: Int, val label: String) {
+    THREE(3000, "3 Mbps"), FOUR(4000, "4 Mbps"), FIVE(5000, "5 Mbps"), HIGH(6800, "6.8 Mbps");
+
+    companion object {
+        val DEFAULT = FIVE
+        fun saved(kbps: Int) = values().firstOrNull { it.kbps == kbps } ?: DEFAULT
+    }
+}
+
+internal class LabConfig private constructor(json: JSONObject, val relay: RelayPlan?, val videoRate: VideoRate) {
+    constructor(json: JSONObject, rate: VideoRate = VideoRate.THREE) : this(json, null, rate)
 
     companion object {
         private val allowed = setOf("cmd", "fixture", "source", "sourcePort", "path", "width", "height",
             "user", "password", "preview", "overlay", "checkCodes", "encode", "sink", "sinkPort",
             "route", "localMux", "limit", "relayTest")
 
-        fun diagnostic(json: JSONObject, session: RelayPlan?): LabConfig {
+        fun diagnostic(json: JSONObject, session: RelayPlan?, rate: VideoRate = VideoRate.DEFAULT): LabConfig {
             require(session == null || session.lab)
-            return LabConfig(json, session)
+            return if (session == null) LabConfig(json) else LabConfig(json, session, rate)
         }
 
         /** Only constructed by the on-screen confirmation with a fresh plan.
@@ -38,7 +47,7 @@ internal class LabConfig private constructor(json: JSONObject, val relay: RelayP
             require(!session.lab && session.current && (!camera.encode || camera.broadcast) && camera.preview)
             val plain = StationProfile.serialize(camera)
             val data = try { StationProfile.settings(plain) } finally { plain.fill(0) }
-            return LabConfig(data.put("encode", true).put("limit", session.remaining), session)
+            return LabConfig(data.put("encode", true).put("limit", session.remaining), session, camera.videoRate)
         }
     }
 
@@ -65,7 +74,7 @@ internal class LabConfig private constructor(json: JSONObject, val relay: RelayP
 
     fun rechecked(plan: RelayPlan): LabConfig {
         require(plan.lab && plan.grant === relay?.grant && plan.current)
-        return diagnostic(JSONObject(requireNotNull(testSettings).toString()).put("encode", true), plan)
+        return diagnostic(JSONObject(requireNotNull(testSettings).toString()).put("encode", true), plan, videoRate)
     }
     // ADB reverse coalesces RTSP data into bursts. Keep the lower lead time
     // for direct LAN fixtures and cameras and report the difference.

@@ -47,6 +47,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var sound: Button
     private lateinit var profileAction: Button
     private lateinit var live: Button
+    private lateinit var bitrate: Button
     private lateinit var hold: Button
     private lateinit var unlink: Button
     private lateinit var extra: LinearLayout
@@ -170,6 +171,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         exit = button("Exit") { requestExit() }
         panel.addView(buttons)
         extra = LinearLayout(this).apply { visibility = View.GONE }
+        bitrate = button("Bitrate", extra) { relay.chooseRate() }
         hold = button("Hold broadcasts", extra) { toggleHold() }
         profileAction = button("Save camera", extra) { confirmProfile() }
         unlink = button("Forget relay", extra) { relay.forget() }
@@ -226,6 +228,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val canBroadcast = saved && relay.paired && !managed && (idle || cameraInUse != null)
         live.visibility = if (canBroadcast || lab) View.VISIBLE else View.GONE
         live.isEnabled = (lab || !relay.held) && !relay.busy && !ending
+        bitrate.text = getString(R.string.video_bitrate, relay.videoRate.label)
+        bitrate.isEnabled = idle && !relay.busy && !fixtureControl && transfer == null
         hold.text = if (relay.held) "Release hold" else "Hold broadcasts"
         hold.isEnabled = !fixtureControl && !managed
         unlink.visibility = if (idle && relay.paired && !fixtureControl) View.VISIBLE else View.GONE
@@ -241,7 +245,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (program == null) {
             signature.visibility = View.GONE
             val mode = if (relay.held) "On hold" else if (relay.paired) "Relay paired" else "Relay unpaired"
-            status.text = if (saved) "Camera ready   •   1080p + HTML   •   " + mode + "   •   Off air"
+            status.text = if (saved) "Camera ready   •   1080p + HTML   •   ${relay.videoRate.label}   •   " + mode + "   •   Off air"
                           else "No camera saved   •   Private test   •   Off air"
         }
         if (settings.isShown || !idle) presentStatus()
@@ -257,7 +261,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val pairing = if (relay.paired) "Relay paired" else "On the laptop, run tools/shield-poc pair-relay"
             val mode = if (relay.held) "Broadcasts held" else "Manual start only"
             settings.text = getString(R.string.operator_settings,
-                if (program != null) lastStats.diagnostics() else pairing + "   •   " + mode)
+                if (program != null) lastStats.diagnostics() else pairing + "   •   " + mode, relay.videoRate.label)
         }
     }
 
@@ -272,7 +276,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun savedPreview(): LabConfig {
         val plain = vault.read()
-        return try { StationProfile.preview(plain) } finally { plain.fill(0) }
+        return try { StationProfile.preview(plain, relay.videoRate) } finally { plain.fill(0) }
     }
 
     private fun startConfirmed(plan: RelayPlan) {

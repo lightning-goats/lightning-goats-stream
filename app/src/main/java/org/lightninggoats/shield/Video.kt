@@ -141,7 +141,7 @@ internal class VideoDecoder(
 }
 
 internal class VideoEncoder(
-    private val stats: Stats, private val publisher: Delivery?, private val local: File?,
+    private val stats: Stats, private val publisher: Delivery?, private val local: File?, rate: VideoRate,
     private val fail: (String, Throwable) -> Unit
 ) : Closeable {
     private val codec: MediaCodec
@@ -150,9 +150,10 @@ internal class VideoEncoder(
     private val worker = Thread(::drain, "G1-AVC")
 
     init {
+        stats.put("targetVideoKbps", rate.kbps)
         val format = MediaFormat.createVideoFormat(AVC, WIDTH, HEIGHT).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, SURFACE)
-            setInteger(MediaFormat.KEY_BIT_RATE, 3_000_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, rate.kbps * 1000)
             setInteger(MediaFormat.KEY_BITRATE_MODE, CBR)
             setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)

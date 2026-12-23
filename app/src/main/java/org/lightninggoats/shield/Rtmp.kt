@@ -210,7 +210,7 @@ private class LabConnection(private val config: LabConfig, private val stats: St
 
     fun headers(video: ByteArray, audio: ByteArray?) {
         val meta = linkedMapOf("width" to WIDTH, "height" to HEIGHT, "framerate" to FPS,
-            "videocodecid" to 7, "videodatarate" to 3000)
+            "videocodecid" to 7, "videodatarate" to config.videoRate.kbps)
         if (audio != null) meta.putAll(mapOf("audiocodecid" to 10, "audiosamplerate" to RATE,
             "audiodatarate" to 128, "audiochannels" to 2))
         message(18, 1, 0, binary { amf("@setDataFrame"); amf("onMetaData"); amf(meta) })

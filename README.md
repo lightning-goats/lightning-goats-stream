@@ -7,6 +7,7 @@ The [preview release](https://github.com/lightning-goats/lightning-goats-stream/
 | On the remote | Result |
 |---|---|
 | OK during preview | Open the local controls. The focused button is orange. |
+| Settings → Bitrate | Before starting a preview, select 3, 4, 5 (default) or 6.8 Mbps of video for both destinations. |
 | Go live… | Check the displayed destinations and audio policy. Cancel has initial focus. Choose Start broadcast deliberately. |
 | Pause streaming or Play/Pause while sending | Disconnect both destinations. Keep the camera, HTML and local audio running. |
 | Resume… | Check the relay again and confirm a fresh send. A provider may treat the interruption as a new broadcast. |

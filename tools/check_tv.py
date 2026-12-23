@@ -162,6 +162,10 @@ def exercise(device, control, lab, report, options, references):
     wait(control, lambda s: not s["paused"] and s["streaming"], 10)
     press(device, "back")
     report["resumed"] = observe(control, lab, 12, references, paused=False)
+    target = state.get("videoKbps")
+    check(target in (3000, 4000, 5000, 6800) and
+          all(report[phase]["app"].get("targetVideoKbps") == target for phase in ("before", "resumed")),
+          "The private encoder did not retain the selected bitrate")
     check(lab.gateway.sessions == 2 and min(x-y for x,y in zip(counts(lab), b["counts"])) > 150,
           "The new connections did not carry independent media")
     print("Resumed after explicit confirmation. Checking remote pause and exit.", flush=True)

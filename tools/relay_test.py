@@ -18,7 +18,7 @@ from device import ROOT, RunError
 from fixture import CACHE, Clip
 from receiver import APP, Receiver
 from relay.egress import Bridge, Target
-from relay.ingress import Gateway, HEAD, SCENES
+from relay.ingress import Gateway, HEADERS, SCENES
 from relay.nginx import Instance
 from relay.publisher import LOOPBACK, media
 from relay.passage import Passage
@@ -138,10 +138,10 @@ def synthetic_client(lab, *, token=None, app=SCENES[True], command="publish", tr
         yield conn
 
 
-def feed(lab, seconds=10, fault=True):
+def feed(lab, seconds=10, fault=True, *, path=CACHE, kbps=3000):
     """Replay compressed synthetic packets. No camera, platform credentials or watcher."""
-    with synthetic_client(lab) as conn, av.open(str(CACHE)) as source:
-        media(conn, 18, 0, HEAD)
+    with synthetic_client(lab) as conn, av.open(str(path)) as source:
+        media(conn, 18, 0, HEADERS[kbps])
         media(conn, 9, 0, b"\x17\0\0\0\0" + source.streams.video[0].codec_context.extradata)
         media(conn, 8, 0, b"\xaf\0" + source.streams.audio[0].codec_context.extradata)
         started = time.monotonic()

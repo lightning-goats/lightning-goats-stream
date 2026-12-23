@@ -60,6 +60,14 @@ class RelayTest {
         assertFalse(session.plaintext)
         val preview = StationProfile.preview(StationProfile.serialize(confirmed))
         assertFalse(preview.broadcast || preview.publish)
+        assertEquals(5000, preview.videoRate.kbps)
+        assertEquals(VideoRate.DEFAULT, VideoRate.saved(-1))
+        assertEquals(listOf(3000, 4000, 5000, 6800), VideoRate.values().map { it.kbps })
+        for (rate in VideoRate.values()) {
+            val saved = StationProfile.preview(StationProfile.serialize(camera), VideoRate.saved(rate.kbps))
+            val fresh = plan(profile("10.0.0.4", "10.0.0.2"), false, 7)
+            assertEquals(rate, LabConfig.confirmed(saved, fresh).videoRate)
+        }
         val restored = RelayGrant.restore(session.grant.sealedInput())
         assertEquals(session.grant.identity.fingerprint, restored.identity.fingerprint)
         assertThrows(IllegalArgumentException::class.java) { LabConfig.diagnostic(JSONObject(), session) }
@@ -105,7 +113,7 @@ class RelayTest {
         val diagnostic = LabConfig.diagnostic(raw, session)
         assertTrue(diagnostic.publish && !diagnostic.broadcast && diagnostic.sink.isLoopbackAddress)
         assertThrows(IllegalStateException::class.java) { session.grant.sealedInput() }
-        for (bad in listOf("route", "sinkPort", "sink", "localMux", "nsec", "token", "broadcast", "relay"))
+        for (bad in listOf("route", "sinkPort", "sink", "localMux", "nsec", "token", "broadcast", "relay", "videoKbps"))
             assertThrows(IllegalArgumentException::class.java) {
                 LabConfig.diagnostic(JSONObject(raw.toString()).put(bad, "x"), session)
             }
@@ -114,12 +122,13 @@ class RelayTest {
     @Test fun startingFromPreviewNeedsAFreshGrantForTheSameTestReceiver() {
         val initial = plan(profile(), true)
         val settings = JSONObject().put("relayTest", true).put("encode", false).put("limit", 150)
-        val preview = LabConfig.diagnostic(settings, initial)
+        val preview = LabConfig.diagnostic(settings, initial, VideoRate.HIGH)
         assertFalse(preview.publish || preview.broadcast || preview.encode)
         assertThrows(IllegalArgumentException::class.java) { preview.rechecked(initial) }
         assertThrows(IllegalArgumentException::class.java) { preview.rechecked(plan(profile(), true)) }
         val fresh = RelayPlan(initial.grant, ByteArray(17).apply { this[0] = 3 }, 90)
         val active = preview.rechecked(fresh)
+        assertEquals(6800, active.videoRate.kbps)
         assertTrue(active.publish && active.preview && active.sink.isLoopbackAddress)
         assertFalse(active.broadcast || preview.encode || settings.getBoolean("encode"))
         assertThrows(IllegalArgumentException::class.java) { preview.rechecked(fresh) }

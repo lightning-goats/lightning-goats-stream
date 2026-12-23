@@ -4,6 +4,8 @@ The normal state is **ready and off air**. HOME passes one connection from the p
 
 ## Start a supervised broadcast
 
+Before opening the camera, use **Settings → Bitrate** to change the shared video target. The Shield saves your selection. Both destinations receive the same 1080p30 AVC stream at 3, 4, 5 (default) or 6.8 Mbps, plus 128 kbps AAC and transport overhead. To change it later, stop the session first. Pause and resume keep the same encoder and bitrate. Upgrade LG1 before the app because earlier relays only accept 3 Mbps.
+
 1. Wait for camera power. On the TV open **Lightning Goats Stream → Camera preview**. Verify current video, ticker, both receiving codes and sound. A fresh preview starts with the TV muted. Camera audio goes to viewers even if TV sound is muted.
 2. Keep the prior OBS publisher and other announcement watchers off. Confirm the desired broadcast, visibility, matching reusable key, auto-start and auto-stop settings in YouTube Studio. A public lookup cannot see every private or unlisted broadcast. Check available zap.stream credit. Basic currently uses unencrypted RTMP from LG1 to zap.stream. On that final leg the key and video are exposed on the network.
 3. From preview press **OK → Left → Go live… → OK**. Review the destination names, camera audio, notes and plaintext warning. Select **Start broadcast** and press OK. The choice defaults to Cancel. Back hides the panel. Keep the app open. See [TV power and remote controls](operator.md#turning-off-the-tv). Turning off the TV can leave you live.

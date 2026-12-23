@@ -29,11 +29,32 @@ internal class RelayPanel(
         private set
     var held = runCatching { prefs.getBoolean("hold", false) }.getOrDefault(true)
         private set
+    var videoRate = VideoRate.saved(prefs.getInt("videoKbps", VideoRate.DEFAULT.kbps))
+        private set
+
+    fun chooseRate() {
+        if (!idle() || busy) return
+        val rates = VideoRate.values()
+        AlertDialog.Builder(tv)
+            .setTitle("Video bitrate for both destinations")
+            .setSingleChoiceItems(rates.map { it.label }.toTypedArray(), videoRate.ordinal) { box, index ->
+                box.dismiss()
+                if (idle() && !busy) {
+                    val rate = rates[index]
+                    val saved = prefs.edit().putInt("videoKbps", rate.kbps).commit()
+                    if (saved) videoRate = rate
+                    refresh(if (saved) null else "Could not save video bitrate")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     val paired get() = vault.exists
 
     fun status(state: JSONObject) {
         state.put("relaySaved", paired).put("pairing", busy).put("pairResult", result)
-            .put("held", held).put("testSession", testPlan != null)
+            .put("videoKbps", videoRate.kbps).put("held", held).put("testSession", testPlan != null)
             .put("reviewVisible", reviewDialog && dialog?.isShowing == true)
     }
 
@@ -171,7 +192,7 @@ internal class RelayPanel(
         check(!busy)
         val plan = if (request.optBoolean("relayTest")) requireNotNull(testPlan) else null
         testPlan = null
-        return LabConfig.diagnostic(request, plan)
+        return LabConfig.diagnostic(request, plan, videoRate)
     }
 
     /** This action has no equivalent in the ADB control protocol. */
@@ -205,9 +226,9 @@ internal class RelayPanel(
                     else "Up to " + ((plan.remaining + 59) / 60) + " min"
                 val action = if (resuming) "Resume" else "Start"
                 question(if (lab) "$action private stream?" else "Send to " + plan.destinations + "?",
-                    if (lab) "Two private test receivers on the laptop. No provider connection or posts."
+                    if (lab) "${videoRate.label} to two private test receivers on the laptop. No provider connection or posts."
                     else "This can start a public broadcast. Camera audio is on even when the TV is muted.\n\n" +
-                        "1080p30   •   HTML overlay   •   $duration\n" + notes + warning + "\n\nTV off can leave you live. Stop here before leaving.",
+                        "1080p30   •   ${videoRate.label}   •   HTML overlay   •   $duration\n" + notes + warning + "\n\nTV off can leave you live. Stop here before leaving.",
                     if (lab) "$action test" else "$action broadcast", 55) {
                     if (plan.current && (lab || !held) && canReview(lab)) {
                         finish("confirmed")

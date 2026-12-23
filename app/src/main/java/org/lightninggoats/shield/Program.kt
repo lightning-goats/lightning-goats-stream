@@ -164,7 +164,7 @@ internal class Program(
             fun enableEncoder() {
                 stage = "encoder"
                 val file = if (config.localMux) File(directory, "smoke.mp4") else null
-                val codec = VideoEncoder(stats, publisher, file, ::fail)
+                val codec = VideoEncoder(stats, publisher, file, config.videoRate, ::fail)
                 encoder = codec
                 encoded = egl.window(codec.input)
                 check(encoded != EGL_NO_SURFACE)

@@ -25,7 +25,7 @@ internal object StationProfile {
         return json.toString().toByteArray().also { preview(it) }
     }
 
-    fun preview(plain: ByteArray) = LabConfig(settings(plain))
+    fun preview(plain: ByteArray, rate: VideoRate = VideoRate.DEFAULT) = LabConfig(settings(plain), rate)
 
     fun settings(plain: ByteArray): JSONObject {
         require(plain.size in 1..4096)

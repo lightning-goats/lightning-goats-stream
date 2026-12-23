@@ -19,7 +19,9 @@ SCENES = {True: "studio-check", False: "studio-live"}
 METADATA = {"width": 1920, "height": 1080, "framerate": 30, "videocodecid": 7, "videodatarate": 3000,
             "audiocodecid": 10, "audiosamplerate": 44100, "audiodatarate": 128, "audiochannels": 2}
 ENVELOPE = amf("@setDataFrame") + amf("onMetaData")
-HEAD = ENVELOPE + amf(METADATA)
+PROFILES = {rate: {**METADATA, "videodatarate": rate} for rate in (3000, 4000, 5000, 6800)}
+HEADERS = {rate: ENVELOPE + amf(profile) for rate, profile in PROFILES.items()}
+HEAD = HEADERS[3000]  # Original G1 fixture
 
 
 def _command(incoming, sid, name, transaction):
@@ -104,7 +106,10 @@ def packets(incoming):
 
     raw = first(18)
     source = io.BytesIO(raw[len(ENVELOPE):])
-    if not raw.startswith(ENVELOPE) or decode(source) != METADATA or source.read(1):
+    if not raw.startswith(ENVELOPE):
+        raise ValueError("Invalid envelope")
+    metadata = decode(source)
+    if metadata not in PROFILES.values() or source.read(1):
         raise ValueError("Invalid metadata")
     video, audio = first(9), first(8)
     if (not video.startswith(b"\x17\0\0\0\0\1") or len(video) < 16 or video[9] != 255 or
@@ -123,7 +128,7 @@ def packets(incoming):
                 if stamp or not keyframe(data):
                     raise ValueError("Expected IDR")
                 ready = True
-                yield 18, 0, HEAD
+                yield 18, 0, HEADERS[metadata["videodatarate"]]
                 yield 9, 0, video
                 yield 8, 0, audio
                 yield from waiting
