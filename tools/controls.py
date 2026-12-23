@@ -46,17 +46,20 @@ def pause_saved_preview(device, control):
     wait(control, lambda s: not s["running"])
 
 
-def saved_preview(device, control, *, audible=False):
+def saved_preview(device, control, *, audible=False, after_pairing=False):
     """Restore a private preview explicitly requested by the operator.
 
     Never navigate live controls, other applications, or someone else's run.
     """
     current = control.call("status")
     if (current["running"] or not current["cameraSaved"] or current.get("managed") or
-            current.get("relaySaved") or current.get("pairing") or current.get("testSession")):
-        raise RunError("The TV must be idle with only a saved camera")
+            current.get("relaySaved") and not after_pairing or current.get("pairing") or
+            current.get("testSession") or current.get("broadcasting") or current.get("streaming")):
+        raise RunError("The TV must be idle with the expected saved camera")
     for _ in range(3):
         press(device, "left")
+    if control.call("status").get("focus", "preview") != "preview":
+        raise RunError("The private preview button was not selected")
     press(device, "center")
     state = wait(control, lambda s: s["running"] and s.get("scene") == "html" and
                  s.get("htmlFrames", 0) > 12, seconds=15)

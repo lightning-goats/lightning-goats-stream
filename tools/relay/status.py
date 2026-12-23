@@ -62,7 +62,8 @@ def der(path):
 
 
 class PublisherStatus:
-    def __init__(self, root, address, peer, signal, *, lab=False):
+    def __init__(self, root, address, peer, signal, *, lab=False, route=None):
+        self.route = route
         if not lab:
             wireguard_route(address, peer)
         self.address = local_address(address, lab=lab)
@@ -113,13 +114,16 @@ class PublisherStatus:
                     with self.context.wrap_socket(raw, server_side=True) as conn, conn.makefile("rb") as stream:
                         if not hmac.compare_digest(conn.getpeercert(binary_form=True), self.expected):
                             continue
-                        if read(stream, len(REQUEST)) != REQUEST:
+                        prefix = read(stream, len(REQUEST))
+                        if prefix != REQUEST:
+                            if self.route:
+                                self.route(prefix, stream, conn)
                             continue
                         nonce = read(stream, 32)
                         state = self.signal()
                         if state in (LIVE, IDLE, DISARMED, UNKNOWN):
                             conn.sendall(nonce + state)
-                except (OSError, EOFError, ValueError):
+                except (OSError, EOFError, ValueError, RuntimeError):
                     continue
 
 

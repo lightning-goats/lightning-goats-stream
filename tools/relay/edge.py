@@ -19,7 +19,7 @@ def ready_to_commit(bridges):
     return bool(states) and all(s["connected"] and s["publish_hint"] and s["recent_send"] for s in states)
 
 
-def run_relay(root, module, local, peer, seconds, notes):
+def run_relay(root, module, local, peer, seconds, notes, *, keep=lambda: True):
     wireguard_route(local, peer)
     if not 60 <= seconds <= 43200:
         raise ValueError("Invalid session window")
@@ -44,7 +44,7 @@ def run_relay(root, module, local, peer, seconds, notes):
         print("Private LG1 ingress ready. Waiting for physical confirmation on the Shield.", flush=True)
         previous = None
         first = stable = None
-        while time.monotonic() < gateway.until:
+        while time.monotonic() < gateway.until and keep():
             now = time.monotonic()
             if not gateway._server.is_alive() or relay.process.poll() is not None:
                 raise RuntimeError("Private relay exited")
@@ -65,7 +65,7 @@ def run_relay(root, module, local, peer, seconds, notes):
                     # an operator review and a new deliberate TV start.
                     routes.discard()
                     raise RuntimeError("Candidate did not connect. Retained the previous accepted routes.")
-            state = {"publisher": gateway.ready.is_set(), "pending": pending,
+            state = {"armed": True, "publisher": gateway.ready.is_set(), "pending": pending,
                      "notes_permitted": notes and not pending,
                      "outputs": {name: bridge.health() for name, bridge in bridges.items()}}
             store_private(root / "health.json", dict(state, observed_at=int(time.time())))
