@@ -339,6 +339,78 @@ class RelayTest {
         assertEquals(if (BuildConfig.DEBUG) 1 else 0, calls)
     }
 
+    @Test fun encodedSlicesRetainOnlyLiveBytesAndPreserveMuxOwnership() {
+        val payload = MediaPayload()
+        fun packed(packet: Packet): ByteArray {
+            payload.encode(packet)
+            return payload.toByteArray()
+        }
+        val video = EncodedBuffers(true)
+        val first = video.copy(ByteBuffer.wrap(ByteArray(400) { 1 }), 0, true)
+        val storage = first.bytes
+        first.recycle()
+        first.recycle()
+        assertThrows(IllegalStateException::class.java) { first.bytes }
+        val nal = byteArrayOf(0x41, 32, 0, 0)
+        for (data in listOf(START_CODE + nal, nal, byteArrayOf(0, 0, 0, 4) + nal)) {
+            val src = ByteBuffer.allocateDirect(80)
+            src.position(3)
+            src.put(data)
+            src.flip()
+            src.position(3)
+            val item = video.copy(src, 920L, false)
+            assertSame(storage, item.bytes)
+            assertEquals(data.size, item.size)
+            assertEquals(0, src.remaining())
+            assertArrayEquals(packed(Packet(true, data, 920L, false)), packed(item))
+            item.recycle()
+        }
+        val audio = EncodedBuffers(false)
+        audio.copy(ByteBuffer.wrap(ByteArray(700) { 34 }), 0, false).recycle()
+        val sample = audio.copy(ByteBuffer.wrap(nal), 1, false)
+        assertArrayEquals(byteArrayOf(-81, 1) + nal, packed(sample))
+        val mux = Packet(true, nal, 0, false)
+        mux.recycle()
+        assertSame(nal, mux.bytes)
+    }
+
+    @Test fun delayedSenderNeverOverwritesQueuedFramesOrSendsStaleTail() {
+        val buffers = EncodedBuffers(true)
+        val payload = MediaPayload()
+        val queue = java.util.concurrent.ArrayBlockingQueue<Packet>(48)
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val sender = worker.submit {
+                repeat(1500) { i ->
+                    val packet = queue.take()
+                    assertEquals(i.toLong(), packet.ptsUs)
+                    payload.encode(packet)
+                    packet.recycle()
+                    val n = 2 + i % 150
+                    assertEquals(9 + n, payload.size())
+                    assertEquals(n, ByteBuffer.wrap(payload.storage).getInt(5))
+                    assertEquals(0x41.toByte(), payload.storage[9])
+                    for (j in 10 until payload.size()) assertEquals(i.toByte(), payload.storage[j])
+                }
+            }
+            val src = ByteBuffer.allocateDirect(256)
+            repeat(1500) { i ->
+                src.clear()
+                src.put(0x41.toByte())
+                repeat(1 + i % 150) { src.put(i.toByte()) }
+                src.flip()
+                check(queue.offer(buffers.copy(src, i.toLong(), false), 5, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            sender.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            worker.shutdownNow()
+        }
+        val large = ByteBuffer.allocate(524289)
+        val standalone = buffers.copy(large, 0, true)
+        standalone.recycle()
+        assertEquals(524289, standalone.bytes.size)
+    }
+
     @Test fun reusedMediaStorageSendsOnlyCurrentFrameAcrossChunkBoundaries() {
         val payload = MediaPayload()
         val big = ByteArray(300000) { 0x65 }
@@ -351,7 +423,7 @@ class RelayTest {
             payload.encode(packet)
             fun wire(bytes: ByteArray, count: Int): ByteArray {
                 val out = ByteArrayOutputStream()
-                DataOutputStream(out).writeChunks(if (packet.video) 6 else 4,
+                RtmpChunks().write(out, if (packet.video) 6 else 4,
                     if (packet.video) 9 else 8, 1, 43_200_000, bytes, 4096, count)
                 return out.toByteArray()
             }
@@ -368,15 +440,47 @@ class RelayTest {
             payload.encode(Packet(true, byteArrayOf(0, 0, 0, 5, 1), 0, false))
         }
         assertThrows(IllegalArgumentException::class.java) {
-            DataOutputStream(ByteArrayOutputStream()).writeChunks(6, 9, 1, 0, small, 4096, small.size + 1)
+            RtmpChunks().write(ByteArrayOutputStream(), 6, 9, 1, 0, small, 4096, small.size + 1)
         }
     }
 
+    @Test fun batchedHeadersMatchFieldByFieldAcrossMessageTypes() {
+        val chunks = RtmpChunks()
+        val actual = ByteArrayOutputStream()
+        val expected = ByteArrayOutputStream()
+        val ref = DataOutputStream(expected)
+        val data = ByteArray(65537) { it.toByte() }
+        for (chunk in listOf(64, 128, 4096, 65536)) {
+            for (size in listOf(1, chunk - 1, chunk, chunk + 1, data.size)) {
+                for (kind in listOf(1, 20, 8, 9)) {
+                    val channel = when (kind) { 1 -> 2; 20 -> 3; 8 -> 4; else -> 6 }
+                    val stream = if (channel < 4) 0 else 0x12345678
+                    val time = if (kind == 8) Int.MAX_VALUE else 0x123456
+                    chunks.write(actual, channel, kind, stream, time, data, chunk, size)
+                    ref.writeByte(channel)
+                    for (field in listOf(minOf(time, 0xffffff), size)) {
+                        ref.writeByte(field shr 16)
+                        ref.writeShort(field)
+                    }
+                    ref.writeByte(kind)
+                    repeat(4) { ref.writeByte(stream ushr (8 * it)) }
+                    for (offset in 0 until size step chunk) {
+                        if (offset > 0) ref.writeByte(192 or channel)
+                        if (time >= 0xffffff) ref.writeInt(time)
+                        ref.write(data, offset, minOf(chunk, size - offset))
+                    }
+                }
+            }
+        }
+        assertArrayEquals(expected.toByteArray(), actual.toByteArray())
+    }
+
     @Test fun extendedTimestampsAreRepeatedOnEachContinuationForLongRuns() {
-        for (stamp in listOf(0, 0xfffffe, 0xffffff, 0x1000000, 43_200_000, 64_800_000)) {
+        val chunks = RtmpChunks()
+        for (stamp in listOf(0, 0xfffffe, 0xffffff, 0x1000000, 43_200_000, 64_800_000, 1)) {
             val data = ByteArray(9000) { it.toByte() }
             val out = ByteArrayOutputStream()
-            DataOutputStream(out).writeChunks(6, 9, 1, stamp, data, 4096)
+            chunks.write(out, 6, 9, 1, stamp, data, 4096)
             val reader = ByteBuffer.wrap(out.toByteArray())
             assertEquals(0x06000000 + minOf(stamp, 0xffffff), reader.int)
             assertEquals(9000 * 256 + 9, reader.int)

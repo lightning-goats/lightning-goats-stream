@@ -290,6 +290,20 @@ class MediaTest {
         }
     }
 
+    @Test fun annexBPrefixesAtEveryScanAlignmentAndTail() {
+        val markers = listOf(byteArrayOf(0, 0, 1), START_CODE)
+        for (first in markers) for (next in markers) {
+            for (size in 1..36) for (tail in 0..13) {
+                val a = ByteArray(size) { 0xff.toByte() }
+                val b = ByteArray(tail) { 2 }
+                val units = nalUnits(first + a + next + b)
+                assertEquals(if (tail == 0) 1 else 2, units.size)
+                assertArrayEquals(a, units.first())
+                if (tail > 0) assertArrayEquals(b, units.last())
+            }
+        }
+    }
+
     @Test fun fastAnnexBScanMatchesBytewiseScanAcrossBoundaries() {
         val random = kotlin.random.Random(823)
         val short = byteArrayOf(0, 0, 1)

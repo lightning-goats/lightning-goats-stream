@@ -30,11 +30,11 @@ adb -s "$ANDROID_SERIAL" shell am start -W -n org.lightninggoats.shield.poc/org.
 
 The lab build uses the local Android debug key. Preserve it outside the checkout. The private station uses that same signing identity for in-place updates. This keeps the application ID and data intact. Keep these APKs private. A public distribution would need a separate signing plan.
 
-To stage a non-debuggable update, use the previously installed, verified APK as the certificate reference. For the v22 to v24 update the reference was the verified v22 release. To reproduce the build, run
+To stage a non-debuggable update, use the previously installed, verified APK as the certificate reference. For the v24 to v25 update the reference was the verified v24 release. To reproduce the build, run
 
 ```sh
 export JAVA_HOME="$PWD/.private/tools/jdk-17.0.21.1+2"
-tools/stage-private-release app/build/distributions/lightning-goats-stream-v22-private-release.apk
+tools/stage-private-release app/build/distributions/lightning-goats-stream-v24-private-release.apk
 ```
 
 The script runs offline release assembly, unit tests and lint. It signs locally using the existing standard SDK debug keystore, verifies the signing certificate, API 30 signature, alignment, application ID and debug flag, and writes the APK and checksum under `app/build/distributions`. It never installs or publishes. Preserve the verified reference before cleaning build outputs. For future builds pass the last installed private APK.

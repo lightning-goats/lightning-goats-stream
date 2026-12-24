@@ -100,20 +100,20 @@ internal fun nalUnits(bytes: ByteArray): List<ByteArray> = buildList {
     visitNals(bytes) { offset, size -> add(bytes.copyOfRange(offset, offset + size)) }
 }
 
-private fun prefix(bytes: ByteArray, i: Int): Int {
-    if (i + 2 >= bytes.size || bytes[i].toInt() != 0 || bytes[i+1].toInt() != 0) return 0
+private fun prefix(bytes: ByteArray, i: Int, limit: Int): Int {
+    if (i + 2 >= limit || bytes[i].toInt() != 0 || bytes[i+1].toInt() != 0) return 0
     if (bytes[i+2].toInt() == 1) return 3
-    return if (i + 3 < bytes.size && bytes[i+2].toInt() == 0 && bytes[i+3].toInt() == 1) 4 else 0
+    return if (i + 3 < limit && bytes[i+2].toInt() == 0 && bytes[i+3].toInt() == 1) 4 else 0
 }
 
-private inline fun visitNals(bytes: ByteArray, emit: (Int, Int) -> Unit) {
-    var start = prefix(bytes, 0)
+private inline fun visitNals(bytes: ByteArray, limit: Int = bytes.size, emit: (Int, Int) -> Unit) {
+    var start = prefix(bytes, 0, limit)
     if (start == 0) {
-        if (bytes.isNotEmpty() && bytes.u8(0) and 31 in 1..23) {
-            emit(0, bytes.size)
+        if (limit > 0 && bytes.u8(0) and 31 in 1..23) {
+            emit(0, limit)
             return
         }
-        val buffer = ByteBuffer.wrap(bytes)
+        val buffer = ByteBuffer.wrap(bytes, 0, limit)
         while (buffer.hasRemaining()) {
             require(buffer.remaining() >= 4)
             val length = buffer.int
@@ -124,21 +124,27 @@ private inline fun visitNals(bytes: ByteArray, emit: (Int, Int) -> Unit) {
         return
     }
     var i = start
-    while (i + 2 < bytes.size) {
+    while (i + 2 < limit) {
         // A nonzero third byte rules out prefixes at i+1 and i+2.
         // At i itself only 00 00 01 or 00 00 00 01 can start a NAL.
-        if (bytes[i + 2].toInt() != 0 && bytes[i + 2].toInt() != 1) {
+        // Check four groups per loop on long stretches of compressed data.
+        // Keep the low bit masked so 0 and 1 both take the exact prefix path.
+        while (i + 11 < limit && bytes[i + 2].toInt() and 254 != 0 &&
+            bytes[i + 5].toInt() and 254 != 0 && bytes[i + 8].toInt() and 254 != 0 &&
+            bytes[i + 11].toInt() and 254 != 0) i += 12
+        if (i + 2 >= limit) break
+        if (bytes[i + 2].toInt() and 254 != 0) {
             i += 3
             continue
         }
-        val length = prefix(bytes, i)
+        val length = prefix(bytes, i, limit)
         if (length > 0) {
             if (i > start) emit(start, i - start)
             start = i + length
             i = start
         } else i++
     }
-    if (start < bytes.size) emit(start, bytes.size - start)
+    if (start < limit) emit(start, limit - start)
 }
 
 /** Owned by one RTMP writer. Consume only size() bytes before the next encode. */
@@ -151,12 +157,12 @@ internal class MediaPayload : ByteArrayOutputStream(16384) {
         if (!packet.video) {
             write(0xaf)
             write(1)
-            write(packet.bytes, 0, packet.bytes.size)
+            write(packet.bytes, 0, packet.size)
             return
         }
         write(if (packet.key) 0x17 else 0x27)
         writer.writeInt(0x01000000) // AVC NAL units, zero composition offset
-        visitNals(packet.bytes) { offset, size ->
+        visitNals(packet.bytes, packet.size) { offset, size ->
             if (packet.bytes.u8(offset) and 31 !in 7..9) {
                 writer.writeInt(size)
                 write(packet.bytes, offset, size)
@@ -204,11 +210,6 @@ private fun DataOutputStream.amf(value: Any?) {
     }
 }
 
-private fun DataOutputStream.u24(number: Int) {
-    writeByte(number shr 16)
-    writeShort(number)
-}
-
 /** Only the protocol-speaking G1 receiver or the pinned Studio gateway.
  * No arbitrary destination URL, server redirect or client-side provider key. */
 private class LabConnection(private val config: LabConfig, private val stats: Stats) : Closeable {
@@ -221,7 +222,8 @@ private class LabConnection(private val config: LabConfig, private val stats: St
     private val closed = AtomicBoolean()
     @Volatile private var lastReceiptNs = 0L
     private lateinit var input: DataInputStream
-    private lateinit var output: DataOutputStream
+    private lateinit var output: BufferedOutputStream
+    private val chunks = RtmpChunks()
     private var chunk = 128
     private val acknowledgements = AckWindow()
     fun overdueMs(now: Long) = acknowledgements.overdueMs(now)
@@ -253,9 +255,9 @@ private class LabConnection(private val config: LabConfig, private val stats: St
         }
         val sink = transport.getOutputStream()
         val paced = if (plan == null) sink else RelayPacer(sink, (config.videoRate.ceiling + 200) * 115 / 100).also { pacer = it }
-        output = DataOutputStream(BufferedOutputStream(paced, 65536))
+        output = BufferedOutputStream(paced, 65536)
         input = DataInputStream(BufferedInputStream(transport.getInputStream()))
-        output.writeByte(3)
+        output.write(3)
         output.write(ByteArray(1536))
         output.flush()
         require(input.readUnsignedByte() == 3)
@@ -350,6 +352,8 @@ private class LabConnection(private val config: LabConfig, private val stats: St
         require(stamp >= 0 && !closed.get())
         if (plan != null) check(System.nanoTime() - lastReceiptNs < 8_000_000_000L)
         payload.encode(packet)
+        // The writer owns its own copy now. Release before pacing or any TLS wait.
+        packet.recycle()
         message(if (packet.video) 9 else 8, 1, stamp, payload.storage, payload.size())
         // The isolated server sends only byte acknowledgements after publish.
         while (plan == null && input.available() >= 16) {
@@ -366,7 +370,7 @@ private class LabConnection(private val config: LabConfig, private val stats: St
             1 -> 2
             else -> 3
         }
-        output.writeChunks(channel, kind, stream, time, bytes, chunk, size)
+        chunks.write(output, channel, kind, stream, time, bytes, chunk, size)
         // Interleaved audio is immediately followed by its video frame.
         if (plan == null || kind != 8) output.flush()
         if (plan != null) {
@@ -384,29 +388,78 @@ private class LabConnection(private val config: LabConfig, private val stats: St
     }
 }
 
-/** RTMP requires an extended time on every continuation at 04:39:37.215. */
-internal fun DataOutputStream.writeChunks(channel: Int, kind: Int, stream: Int, time: Int,
-                                          bytes: ByteArray, chunk: Int, size: Int = bytes.size) {
-    require(time >= 0 && size in 1..minOf(0xffffff, bytes.size) && chunk in 64..65536)
-    writeByte(channel)
-    u24(minOf(time, 0xffffff))
-    u24(size)
-    writeByte(kind)
-    writeInt(Integer.reverseBytes(stream))
-    var offset = 0
-    while (offset < size) {
-        if (offset > 0) writeByte(192 or channel)
-        if (time >= 0xffffff) writeInt(time)
-        val length = minOf(chunk, size - offset)
-        write(bytes, offset, length)
-        offset += length
+/** Single writer per connection. Reuse the extended timestamp for every
+ * continuation once the 24-bit timestamp saturates at 04:39:37.215. */
+internal class RtmpChunks {
+    private val header = ByteBuffer.allocate(16)
+
+    fun write(output: OutputStream, channel: Int, kind: Int, stream: Int, time: Int,
+              bytes: ByteArray, chunk: Int, size: Int = bytes.size) {
+        require(time >= 0 && size in 1..minOf(0xffffff, bytes.size) && chunk in 64..65536)
+        val extended = time >= 0xffffff
+        header.putInt(0, (channel shl 24) or minOf(time, 0xffffff))
+        header.putInt(4, (size shl 8) or kind)
+        header.putInt(8, Integer.reverseBytes(stream))
+        if (extended) header.putInt(12, time)
+        val data = header.array()
+        output.write(data, 0, if (extended) 16 else 12)
+        output.write(bytes, 0, minOf(chunk, size))
+        if (size <= chunk) return
+
+        // The first header is consumed. Its last byte can now sit immediately
+        // before the extended timestamp as the type-3 basic header.
+        data[11] = (192 or channel).toByte()
+        var offset = chunk
+        while (offset < size) {
+            if (extended) output.write(data, 11, 5) else output.write(192 or channel)
+            output.write(bytes, offset, minOf(chunk, size - offset))
+            offset += chunk
+        }
+    }
+}
+
+/** One cache per codec worker. Misses allocate exactly the current payload
+ * so congestion never fills the queue with rounded-up arrays. Only a returned
+ * undersized array grows to the bucket limit. Discarded packets can be GC'd
+ * without losing slots or handing storage back while a reader still owns it. */
+internal class EncodedBuffers(private val video: Boolean) {
+    private class Bucket(val limit: Int, count: Int) {
+        val free = ArrayBlockingQueue<ByteArray>(count)
+    }
+    private val buckets = if (video) arrayOf(
+        Bucket(16384, 24), Bucket(65536, 4), Bucket(262144, 1), Bucket(524288, 1)
+    ) else arrayOf(Bucket(1024, 40))
+
+    // Consume the codec output slice before returning it to MediaCodec.
+    fun copy(source: ByteBuffer, ptsUs: Long, key: Boolean): Packet {
+        val size = source.remaining()
+        val bucket = buckets.firstOrNull { size <= it.limit }
+        val previous = bucket?.free?.poll()
+        val bytes = when {
+            previous == null -> ByteArray(size)
+            previous.size >= size -> previous
+            else -> ByteArray(bucket.limit)
+        }
+        source.get(bytes, 0, size)
+        return Packet(video, bytes, ptsUs, key, size = size, cache = bucket?.free)
     }
 }
 
 internal class Packet(
-    val video: Boolean, val bytes: ByteArray, val ptsUs: Long, val key: Boolean,
-    val queuedNs: Long = System.nanoTime()
+    val video: Boolean, bytes: ByteArray, val ptsUs: Long, val key: Boolean,
+    val queuedNs: Long = System.nanoTime(), val size: Int = bytes.size,
+    private val cache: ArrayBlockingQueue<ByteArray>? = null
 ) {
+    private var storage: ByteArray? = bytes
+    val bytes get() = checkNotNull(storage)
+
+    fun recycle() {
+        val destination = cache ?: return
+        val array = storage ?: return
+        storage = null
+        destination.offer(array)
+    }
+
     fun expired(nowNs: Long, budgetNs: Long = 2_000_000_000L) = nowNs - queuedNs > budgetNs
 }
 
@@ -567,7 +620,7 @@ internal class Publisher(
                         link.sample(packet, ((packet.ptsUs - origin + 500) / 1000).toInt())
                         link.endFrame()
                         stats.increment("sentVideo")
-                        stats.increment("sentVideoBytes", packet.bytes.size.toLong())
+                        stats.increment("sentVideoBytes", packet.size.toLong())
                     } finally {
                         // Include failed calls. A socket write can block through a reset.
                         val after = System.nanoTime()

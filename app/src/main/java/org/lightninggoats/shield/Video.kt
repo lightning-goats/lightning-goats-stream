@@ -155,6 +155,7 @@ internal class VideoEncoder(
     val input: Surface
     private val running = AtomicBoolean(true)
     private val worker = Thread(::drain, "G1-AVC")
+    private val buffers = if (local == null) EncodedBuffers(true) else null
     private val adaptive = if (rate.adaptive) AdaptiveRate(rate.ceiling) else null
 
     private fun adjust(now: Long) {
@@ -230,14 +231,16 @@ internal class VideoEncoder(
                             val buffer = codec.getOutputBuffer(index)!!
                             buffer.position(info.offset)
                             buffer.limit(info.offset + info.size)
-                            Packet(true, buffer.copyBytes(), info.presentationTimeUs,
-                                info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
+                            val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                            // The optional lab muxer reads after publication and needs its own array.
+                            buffers?.copy(buffer, info.presentationTimeUs, key)
+                                ?: Packet(true, buffer.copyBytes(), info.presentationTimeUs, key)
                         } else null
                     } finally {
                         codec.releaseOutputBuffer(index, false)
                     }
                     if (sample != null) {
-                        stats.trace { "e,${sample.ptsUs},${System.nanoTime()},${sample.bytes.size}" }
+                        stats.trace { "e,${sample.ptsUs},${System.nanoTime()},${sample.size}" }
                         stats.increment("encodedFrames")
                         publisher?.offer(sample)
                         adjust(System.nanoTime())

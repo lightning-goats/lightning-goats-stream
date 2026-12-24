@@ -30,6 +30,7 @@ internal class Audio(
     private val pcm = ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN)
     private val decoded = MediaCodec.BufferInfo()
     private val encoded = MediaCodec.BufferInfo()
+    private val buffers = EncodedBuffers(false)
 
     fun start() { monitor.start(); worker.start() }
     fun input(unit: AccessUnit) {
@@ -137,7 +138,7 @@ internal class Audio(
                         val buffer = codec.getOutputBuffer(index)!!
                         buffer.position(encoded.offset)
                         buffer.limit(encoded.offset + encoded.size)
-                        Packet(false, buffer.copyBytes(), encoded.presentationTimeUs, false)
+                        buffers.copy(buffer, encoded.presentationTimeUs, false)
                     } else null
                 } finally {
                     codec.releaseOutputBuffer(index, false)

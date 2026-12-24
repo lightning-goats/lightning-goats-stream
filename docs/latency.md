@@ -105,3 +105,27 @@ A Fedora JVM microbenchmark compared the v23 classes with the local changes. Eac
 | Counter increments | 0.62 ms | 0.51 ms |
 
 Both senders issued 12,537 writes with matching timing checksums. The pacing and counter loops together allocated about 2.4 MB per pass on v23 and under 1 KB in the local run, excluding startup, snapshots, the codec and TLS. These microbenchmarks do not measure Shield performance, TV presentation or viewer latency.
+
+## Local encoded buffer reuse after v24
+
+The live v24 sample averaged 5.06 Mbps video over about 31 seconds. The renderer, TV and HTML layer each produced 917 frames with no new missed slots, late decoder releases, HTML repeats or publish retries. This short observation describes the installed version only.
+
+The local change reuses arrays for compressed AVC and AAC between MediaCodec and the RTMP writer. It consumes just the codec output slice and returns storage once the RTMP payload has its own copy, before pacing or network waits. A cache miss allocates an exact-size array without waiting. Large outliers bypass reuse. The two caches together can retain up to 1,448 KiB of idle payload storage per encoder pair, separate from queued packets. The optional lab muxer retains independent ownership.
+
+A Fedora JVM replay used 1,914 synthetic AVC packets sized from the recorded trace scaled to 5 Mbps, plus 2,747 synthetic AAC-sized packets. It modeled a paced output sink and up to 58 queued packets. Across seven passes both versions produced 40,979,817 payload bytes per pass with matching CRC32 and write timing checksums. After warm-up, thread allocations in the copy, packing and simulated sending loop fell from 41,242,024 to 223,728 bytes per pass. This measures allocation churn, not total RAM usage or Shield latency. Tests cover slice offsets, changing packet lengths, concurrent reuse, oversized buffers and mux ownership. No device deployment was performed for this change.
+
+## Local H.264 scan after buffer reuse
+
+The Annex B parser checks four groups of three candidate positions in one loop when the compressed data rules out a start code. Both prefix lengths still use exact checks near a candidate or the end of the packet. Tests cover 2,016 combinations of alignment, prefix lengths and trailing data in addition to the randomized bytewise comparison.
+
+Two Fedora JVM comparisons used 1,914 synthetic video frames sized from the same trace scaled to 5 Mbps. Median packing time over nine passes after five warm-ups changed from 11.18 to 7.23 ms and from 10.29 to 7.25 ms per trace. The combined audio/video replay retained the same payload CRC32, byte count, simulated write timing checksum and peak queue depth. The savings apply to packing on Fedora. Shield CPU and viewer latency remain unmeasured for this change.
+
+## Local RTMP header batching
+
+The connection writer builds each RTMP message header in a reusable 16-byte buffer and writes it once. Extended continuations reuse the timestamp already in that buffer. Tests compare the full byte stream against a field-by-field writer for 80 combinations of chunk size, payload size and message type. They also exercise switching back to short timestamps.
+
+Two Fedora JVM runs replayed 1,914 simulated 5 Mbps video frames with interleaved audio. Each measured 15 passes after eight warm-ups. Median time to frame and buffer the full trace fell from 2.00–2.01 ms to 1.35–1.70 ms for ordinary timestamps, and from 2.93–2.94 ms to 1.52–2.56 ms at a 12-hour offset. Separate paced passes matched byte counts, CRC32, sink calls and timing checksums at each offset. These small CPU savings exclude TLS and network waits. They do not establish a viewer latency improvement.
+
+## Private v25 on the Shield
+
+The signed in-place update included buffer reuse, the H.264 scan and RTMP batching. The 2.64 seconds from install commit request to launch request completion excludes the manual pause and restart. After restart, the installed APK hash matched. Over roughly 24 seconds the renderer, TV and HTML counters each advanced 735 frames. The sender advanced 728 video and 1,047 audio packets with zero publish retries and a 5 Mbps ceiling. Both providers reported live and HOME reported synchronized notes and goal. This checks operation after the switch. It does not measure viewer interruption or isolate performance gains on the Shield.
