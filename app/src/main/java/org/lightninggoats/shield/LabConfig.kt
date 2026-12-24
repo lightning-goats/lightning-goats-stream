@@ -19,13 +19,16 @@ internal fun privateIp(host: String, loopback: Boolean): InetAddress {
     return address
 }
 
-internal enum class VideoRate(val kbps: Int, val label: String) {
+internal enum class VideoRate(val kbps: Int, val label: String, val id: Int = kbps, val ceiling: Int = kbps) {
+    AUTO(4000, "Auto 2.5–4 Mbps", 0), BOOST(4000, "Auto 2.5–5 Mbps", 1, 5000),
     LOW(1500, "1.5 Mbps"), TWO(2000, "2 Mbps"), MEDIUM(2500, "2.5 Mbps"),
     THREE(3000, "3 Mbps"), FOUR(4000, "4 Mbps"), FIVE(5000, "5 Mbps"), HIGH(6800, "6.8 Mbps");
 
+    val adaptive get() = this == AUTO || this == BOOST
+
     companion object {
-        val DEFAULT = FIVE
-        fun saved(kbps: Int) = values().firstOrNull { it.kbps == kbps } ?: DEFAULT
+        val DEFAULT = AUTO
+        fun saved(id: Int) = values().firstOrNull { it.id == id } ?: DEFAULT
     }
 }
 
@@ -158,7 +161,12 @@ internal class Stats {
             "    Program " + fps("rendered") + "    HTML " + fps("overlayLatches") + "    TV " + fps("swaps")
         val timing = "Missed " + data.optLong("missed") + "    Repeated " + data.optLong("repeats") +
             "    HTML repeats " + data.optLong("overlayRepeats") + "    Video " + rate + " kb/s"
-        return averages + "\n" + timing
+        val target = when {
+            data.optBoolean("rateRejected") -> "   •   Auto unavailable"
+            data.optBoolean("adaptive") -> "   •   Target " + data.optInt("targetVideoKbps") + " kb/s"
+            else -> ""
+        }
+        return averages + "\n" + timing + target
     }
 
     @Synchronized fun routeLabel(): String {

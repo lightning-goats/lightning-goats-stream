@@ -133,6 +133,8 @@ private class LabConnection(private val config: LabConfig, private val stats: St
     private lateinit var input: DataInputStream
     private lateinit var output: DataOutputStream
     private var chunk = 128
+    private val acknowledgements = AckWindow()
+    fun overdueMs(now: Long) = acknowledgements.overdueMs(now)
 
     fun observeSend(stats: Stats, connection: Int, slot: Long) {
         val values = counters ?: return
@@ -153,7 +155,7 @@ private class LabConnection(private val config: LabConfig, private val stats: St
             connect(InetSocketAddress(config.sink, config.sinkPort), 3500)
         }
         val sink = transport.getOutputStream()
-        val paced = if (plan == null) sink else RelayPacer(sink, (config.videoRate.kbps + 200) * 115 / 100)
+        val paced = if (plan == null) sink else RelayPacer(sink, (config.videoRate.ceiling + 200) * 115 / 100)
         output = DataOutputStream(BufferedOutputStream(paced, 65536))
         input = DataInputStream(BufferedInputStream(transport.getInputStream()))
         output.writeByte(3)
@@ -193,7 +195,7 @@ private class LabConnection(private val config: LabConfig, private val stats: St
                 input.readFully(ack)
                 require(ack.u8(0) == 3 && ack.u8(4) == 0 && ack.u16(5) == 4)
                 when (ack.u8(7)) {
-                    3 -> Unit
+                    3 -> acknowledgements.receipt((ack.u16(12).toLong() shl 16) + ack.u16(14))
                     4 -> {
                         require(ack.u16(12) == 0x4c47 && ack.u8(14) <= 4 && ack.u8(15) <= 4)
                         if (closed.get()) break
@@ -282,6 +284,11 @@ private class LabConnection(private val config: LabConfig, private val stats: St
         output.writeChunks(channel, kind, stream, time, bytes, chunk)
         // Interleaved audio is immediately followed by its video frame.
         if (plan == null || kind != 8) output.flush()
+        if (plan != null) {
+            val continuations = (bytes.size - 1) / chunk
+            val extended = if (time >= 0xffffff) 4 * (continuations + 1) else 0
+            acknowledgements.wrote(bytes.size + 12 + continuations + extended, System.nanoTime())
+        }
     }
 
     override fun close() {
@@ -326,6 +333,7 @@ internal class SendQueue(relay: Boolean = false) {
     val budgetNs = if (relay) 4_000_000_000L else 2_000_000_000L
     private val pending = ArrayBlockingQueue<Packet>(limit)
     val size get() = pending.size
+    fun oldestMs(now: Long) = pending.peek()?.let { maxOf(0L, now - it.queuedNs) / 1_000_000L } ?: 0L
     fun offer(packet: Packet): Boolean =
         pending.peek()?.expired(packet.queuedNs, budgetNs) != true && pending.offer(packet)
     fun poll(): Packet? = pending.poll(200, TimeUnit.MILLISECONDS)
@@ -356,6 +364,14 @@ internal class Publisher(
 ) : Closeable {
     private val packets = SendQueue(config.relay != null)
     private val recovery = RelayRecovery()
+    private val overflows = java.util.concurrent.atomic.AtomicInteger()
+    fun pressure(now: Long): Pressure? {
+        val link = connection ?: return null
+        if (!accepting) return null
+        val overdue = link.overdueMs(now)
+        stats.put("ackOverdueMs", overdue)
+        return Pressure(link, maxOf(packets.oldestMs(now), overdue), overflows.get())
+    }
     private val active = AtomicBoolean(true)
     @Volatile private var accepting = false
     private val requestReset = AtomicBoolean()
@@ -387,6 +403,7 @@ internal class Publisher(
     }
 
     private fun overflow() {
+        overflows.incrementAndGet()
         stats.increment("publishOverflows")
         if (config.relay == null) {
             reset()

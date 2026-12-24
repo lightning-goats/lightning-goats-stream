@@ -148,8 +148,30 @@ internal class VideoEncoder(
     val input: Surface
     private val running = AtomicBoolean(true)
     private val worker = Thread(::drain, "G1-AVC")
+    private val adaptive = if (rate.adaptive) AdaptiveRate(rate.ceiling) else null
+
+    private fun adjust(now: Long) {
+        val controller = adaptive ?: return
+        val pressure = publisher?.pressure(now)
+        stats.put("oldestMs", pressure?.ageMs ?: 0L)
+        controller.update(now / 1_000_000L, pressure) { kbps ->
+            // Stay on the last accepted setting if the hardware rejects a change.
+            try {
+                codec.setParameters(Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, kbps * 1000)
+                })
+                stats.put("targetVideoKbps", kbps)
+                stats.increment("rateChanges")
+                true
+            } catch (_: RuntimeException) {
+                stats.put("rateRejected", true)
+                false
+            }
+        }
+    }
 
     init {
+        stats.put("adaptive", rate.adaptive)
         stats.put("targetVideoKbps", rate.kbps)
         val format = MediaFormat.createVideoFormat(AVC, WIDTH, HEIGHT).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, SURFACE)
@@ -210,6 +232,7 @@ internal class VideoEncoder(
                         stats.event("e,${sample.ptsUs},${System.nanoTime()},${sample.bytes.size}")
                         stats.increment("encodedFrames")
                         publisher?.offer(sample)
+                        adjust(System.nanoTime())
                         if (mux != null) {
                             info.offset = 0
                             mux.writeSampleData(track, ByteBuffer.wrap(sample.bytes), info)

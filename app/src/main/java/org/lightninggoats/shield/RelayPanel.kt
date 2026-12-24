@@ -29,7 +29,7 @@ internal class RelayPanel(
         private set
     var held = runCatching { prefs.getBoolean("hold", false) }.getOrDefault(true)
         private set
-    var videoRate = VideoRate.saved(prefs.getInt("videoKbps", VideoRate.DEFAULT.kbps))
+    var videoRate = VideoRate.saved(prefs.getInt("videoKbps", VideoRate.DEFAULT.id))
         private set
 
     fun chooseRate() {
@@ -41,7 +41,7 @@ internal class RelayPanel(
                 box.dismiss()
                 if (idle() && !busy) {
                     val rate = rates[index]
-                    val saved = prefs.edit().putInt("videoKbps", rate.kbps).commit()
+                    val saved = prefs.edit().putInt("videoKbps", rate.id).commit()
                     if (saved) videoRate = rate
                     refresh(if (saved) null else "Could not save video bitrate")
                 }
@@ -135,7 +135,7 @@ internal class RelayPanel(
     fun status(state: JSONObject) {
         state.put("uploadMs", upload).put("directConfigured", hasDirect).put("directSelected", direct)
             .put("relaySaved", paired).put("pairing", busy).put("pairResult", result)
-            .put("videoKbps", videoRate.kbps).put("held", held).put("testSession", testPlan != null)
+            .put("videoKbps", videoRate.kbps).put("rateMode", videoRate.name).put("held", held).put("testSession", testPlan != null)
             .put("reviewVisible", reviewDialog && dialog?.isShowing == true)
     }
 

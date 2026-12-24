@@ -1,0 +1,79 @@
+package org.lightninggoats.shield
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class AdaptiveRateTest {
+    @Test fun downstreamDelayExcludesPartialWindowsAndHandlesWrap() {
+        val base = 0xffffffffL - 30
+        val ack = AckWindow(base)
+        ack.wrote(1000000, 0)
+        assertEquals(0L, ack.overdueMs(6000000000))
+        ack.wrote(5000, 6000000000)
+        assertEquals(900L, ack.overdueMs(6900000000))
+        ack.receipt(5)
+        assertEquals(1000L, ack.overdueMs(7000000000))
+        ack.receipt((base + 1001000) and 0xffffffffL)
+        assertEquals(0L, ack.overdueMs(7100000000))
+        ack.wrote(2003000, 7200000000)
+        ack.receipt((base + 2002000) and 0xffffffffL)
+        assertEquals(800L, ack.overdueMs(8000000000))
+        ack.receipt((base + 3003000) and 0xffffffffL)
+        assertEquals(0L, ack.overdueMs(8100000000))
+    }
+
+    private val session = Any()
+    private fun AdaptiveRate.sample(ms: Long, age: Long, losses: Int = 0): Int {
+        update(ms, Pressure(session, age, losses)) { true }
+        return target
+    }
+
+    @Test fun briefBurstsDoNotOscillate() {
+        val rate = AdaptiveRate(4000)
+        assertEquals(4000, rate.sample(0, 900))
+        assertEquals(4000, rate.sample(450, 0))
+        assertEquals(4000, rate.sample(500, 750))
+        assertEquals(3500, rate.sample(1000, 750))
+        assertEquals(3500, rate.sample(1200, 1500))
+        assertEquals(3000, rate.sample(2500, 1500))
+        assertEquals(2500, rate.sample(2550, 2500))
+        assertEquals(2500, rate.sample(5000, 3000))
+    }
+
+    @Test fun overflowAndRecoveryAreBounded() {
+        val rate = AdaptiveRate(4000)
+        rate.sample(0, 0)
+        assertEquals(2500, rate.sample(200, 0, 1))
+        rate.sample(500, 0, 1)
+        assertEquals(2500, rate.sample(30499, 0, 1))
+        assertEquals(3000, rate.sample(30500, 0, 1))
+        rate.sample(30600, 0, 1)
+        assertEquals(3500, rate.sample(60600, 0, 1))
+        rate.sample(60700, 0, 1)
+        assertEquals(4000, rate.sample(90700, 0, 1))
+        rate.sample(90800, 0, 1)
+        assertEquals(4000, rate.sample(300000, 0, 1))
+    }
+
+    @Test fun boostNeedsTwoCleanMinutesOnOneConnection() {
+        val rate = AdaptiveRate(5000)
+        rate.sample(0, 0)
+        rate.update(119999, null) { fail(); false }
+        rate.sample(120000, 0)
+        rate.sample(200000, 250)
+        rate.sample(200100, 100)
+        assertEquals(4000, rate.sample(320099, 100))
+        assertEquals(5000, rate.sample(320100, 100))
+        assertEquals(4000, rate.sample(321600, 1500))
+    }
+
+    @Test fun rejectedChangeDoesNotRetryOrClaimSuccess() {
+        val rate = AdaptiveRate(4000)
+        var attempts = 0
+        repeat(100) { rate.update(it * 1000L, Pressure(session, 3000, 0)) { attempts++; false } }
+        assertEquals(1, attempts)
+        assertEquals(4000, rate.target)
+        assertFalse(VideoRate.saved(4000).adaptive)
+        assertTrue(VideoRate.saved(0).adaptive)
+    }
+}

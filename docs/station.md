@@ -4,18 +4,40 @@ The normal state is **ready and off air**. The paired Shield can send directly t
 
 ## Start a supervised broadcast
 
-Before opening the camera, use **Settings → Bitrate** to change the shared video target. The Shield saves your selection. Both destinations receive the same 1080p30 AVC stream at 1.5, 2, 2.5, 3, 4, 5 (default) or 6.8 Mbps, plus 128 kbps AAC and transport overhead. To change it later, stop the session first. Pause and resume keep the same encoder and bitrate. Upgrade LG1 before the app because earlier relays reject unrecognized rates.
+Before opening the camera, use **Settings → Bitrate** to change the shared video target. The Shield saves your selection. Both destinations receive the same 1080p30 AVC stream at the selected fixed or adaptive rate, plus 128 kbps AAC and transport overhead. To change it later, stop the session first. Pause and resume keep the encoder and selected mode. Upgrade LG1 before the app because earlier relays reject unrecognized rates.
 
 1. Wait for camera power. On the TV open **Lightning Goats Stream → Camera preview**. Verify current video, ticker, both receiving codes and sound. A fresh preview starts with the TV muted. Camera audio goes to viewers even if TV sound is muted.
 2. Keep the prior OBS publisher and other announcement watchers off. Confirm the desired broadcast, visibility, matching reusable key, auto-start and auto-stop settings in YouTube Studio. A public lookup cannot see every private or unlisted broadcast. Check available zap.stream credit. Basic currently uses unencrypted RTMP from LG1 to zap.stream. On that final leg the key and video are exposed on the network.
 3. From preview press **OK → Left → Go live… → OK**. Review the destination names, camera audio, notes and plaintext warning. Select **Start broadcast** and press OK. The choice defaults to Cancel. Back hides the panel. Keep the app open. See [TV power and remote controls](operator.md#turning-off-the-tv). Turning off the TV can leave you live.
 4. Use **Pause streaming** to keep the preview. Resume requires a fresh confirmation and may create a new YouTube broadcast. Stop on the TV to finish. If camera power goes off, sustained loss of video stops the program after about ten seconds. Loss of the very first picture has a separate startup timeout. The relay remains ready and the next start is manual. Check both providers are ended and end the broadcast in Studio if necessary. Leave HOME running through goal retirement.
 
+## Adaptive video
+
+Select **Settings → Bitrate → Auto 2.5–4 Mbps** before preview. This is the default on new installations. Upgrades preserve fixed rates, including 4 Mbps. The single AVC encoder starts at 4 Mbps. Both destinations receive identical media. Changing the target uses Android MediaCodec without changing the resolution, frame rate, audio, HTML or RTMP connection. The initial RTMP metadata stays at 4 Mbps. Check Settings during a stream for the current encoder target. A rejected adjustment disables further changes for that encoder session.
+
+Auto tracks the oldest queued packet and overdue LG1 acknowledgements. LG1 acknowledges about every megabyte. The timer starts after enough bytes have been written for an acknowledgement to be due. It sees congestion hidden by intermediate buffers but cannot measure viewer playback or either downstream provider.
+
+- After 500 ms at or above 700 ms of delay, or immediately at 1.3 s, step down through 3.5, 3 and 2.5 Mbps. The normal cooldown is 1.5 s. At 2.4 s or a queue overflow, go straight to 2.5 Mbps.
+- Recover one step per 30 seconds at or below 200 ms of delay. **Auto 2.5–5 Mbps** can advance from 4 to 5 only after two clean minutes. The higher ceiling is experimental. A new connection resets the recovery timer.
+- To revert, stop the program and select fixed 4 Mbps, or 3 Mbps for additional headroom. Other fixed options are 1.5, 2, 2.5, 5 and 6.8 Mbps.
+
+For an isolated hardware check, select Auto 2.5–4 and leave the TV in standby inside the app. Run `.private/venv/bin/python tools/check_adaptive.py` on the configured workstation, optionally with `--deep`. The test uses a disposable lab grant, an RTSP fixture and two loopback receivers. It ends the test and leaves the TV off air.
+
 ## Upload buffering
 
 The relay sender paces large keyframes in small writes. Its queue holds up to 320 audio and video packets or four seconds, whichever comes first. This is a limit on backlog. The sender does not wait for the queue to fill. During connection setup and backoff it discards frames and requests a fresh keyframe when connected.
 
 On a queue overrun the sender discards stale frames and requests a new keyframe without intentionally disconnecting LG1. Viewers may see a skip. The sender keeps the original timeline and discards late audio before that keyframe. Socket failures and missing relay receipts still cause retries. If the path consistently falls behind, reduce the shared bitrate or switch to HOME off air.
+
+## HOME and LG1 networking
+
+On the installed HOME passage, the service override `35-media-bbr.conf` selects a dedicated passage bundle and sets `LG_MEDIA_BBR=1`. Only the outgoing TCP socket to LG1 requests BBR. If the kernel refuses the setting, the passage continues using the default. The OS default and incoming socket stay on CUBIC. The kernel module loads through `/etc/modules-load.d/lightning-goats-media.conf`. The announcer has a separate bundle and needs no restart. Preserve both release selections when upgrading the station. The installer does not automatically create this optional override.
+
+From the workstation run `.private/venv/bin/python tools/media_network.py --samples 10` to inspect both hosts every two seconds. The report omits addresses and keys and includes socket queues in bytes, RTT in milliseconds, congestion control and cumulative retransmitted bytes where available. LG1 currently uses BBR and fq. The provider sockets are present only during a broadcast. The report labels the two distinct ports for YouTube and plaintext Basic zap.stream. When provider identification is ambiguous it reports TLS without a provider label. A growing send queue on only one provider merits investigation of that leg.
+
+For a supervised off-air comparison run `.private/venv/bin/python tools/home_cc_test.py` with BBR loaded. It sends about 158 MB of disposable data through existing host-key-verified SSH sessions, alternating congestion controls on HOME's outbound WireGuard connection. It uses eight transfers, with 25 seconds of offered load each. No new listener, forwarding of an SSH agent or media publication is involved. Do not start a broadcast during this test.
+
+To roll back on this installation, verify both services are idle from the streaming perspective and stop any test uploads. Remove only the dedicated passage override and module-load file above after confirming ownership. Reload systemd, restart only `lightning-goats-passage.service` and verify its original working directory and listener. The old release remains on disk. No reboot or forced kernel module removal is required.
 
 ## Direct LG1 and HOME fallback
 

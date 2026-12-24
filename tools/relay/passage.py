@@ -1,10 +1,27 @@
 """HOME only. Carry one opaque Shield TLS connection to the fixed LG1 WireGuard IP."""
 import asyncio
 from contextlib import suppress
+import os
+import socket
 import threading
 
 from .security import local_address, PORT
 from .status import wireguard_route
+
+
+def media_congestion(writer):
+    """Only the connected outgoing media socket. Preserve the OS default on failure."""
+    if os.environ.get("LG_MEDIA_BBR") != "1":
+        return False
+    sock = writer.get_extra_info("socket")
+    if sock is None or not hasattr(socket, "TCP_CONGESTION"):
+        return False
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, b"bbr")
+        return sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, 32).split(b"\0")[0] == b"bbr"
+    except OSError:
+        # An absent module or permission must never block a broadcast.
+        return False
 
 
 class Passage:
@@ -77,6 +94,9 @@ class Passage:
                 await asyncio.to_thread(wireguard_route, self.local, self.edge)
             inbound, remote = await asyncio.wait_for(asyncio.open_connection(self.edge, self.destination,
                                                 local_addr=(self.local, 0), limit=65536), 4)
+            if not self.lab and os.environ.get("LG_MEDIA_BBR") == "1":
+                if not media_congestion(remote):
+                    print("Media congestion control unavailable. Using socket default.", flush=True)
             self.accepted += 1
             jobs = [asyncio.create_task(self.pipe(reader, remote, 10)),
                     asyncio.create_task(self.pipe(inbound, writer, 30))]

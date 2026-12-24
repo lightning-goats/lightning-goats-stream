@@ -627,6 +627,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     preview -> "surface"
                     sound -> "sound"
                     options -> "settings"
+                    bitrate -> "bitrate"
                     routeButton -> "route"
                     hold -> "hold"
                     exit -> "exit"

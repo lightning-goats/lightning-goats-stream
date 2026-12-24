@@ -91,6 +91,8 @@ internal class Delivery(
         active?.writer?.format(video, value)
     }
 
+    fun pressure(now: Long) = active?.writer?.pressure(now)
+
     fun offer(packet: Packet) {
         val recipient = active ?: return
         if (packet.ptsUs >= recipient.afterUs) recipient.writer.offer(packet)

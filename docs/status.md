@@ -1,6 +1,14 @@
 # Lightning Goats Stream · qualification and operator checks
 
-**Ready on the paired Shield. Off air.** [Installed debug APK](../app/build/distributions/lightning-goats-stream-1.1-debug.apk) · [checksum](../app/build/distributions/lightning-goats-stream-1.1-debug.apk.sha256) · [operator guide](operator.md). SHA-256 `8bdbc9407d340c532b91cedd3537232c5fa4f445a876421877dbffea703c39a9`.
+**Ready on the paired Shield. Off air.** [Installed debug APK](../app/build/distributions/lightning-goats-stream-1.1-debug.apk) · [checksum](../app/build/distributions/lightning-goats-stream-1.1-debug.apk.sha256) · [operator guide](operator.md). SHA-256 `2ab356adcbabe17bf0caa984158c17b3b58b0bd3e833b805f21bb01ac70e849b`.
+
+### Adaptive delivery and HOME networking · 24 December 2026
+
+**Private tests passed. Public adaptive session pending.** Use [Auto 2.5–4 on HOME](station.md#adaptive-video) at the next operator-confirmed start. The public 4 Mbps observations predate this update. To disable adaptation, select fixed 4 Mbps with preview stopped.
+
+- The [local queue experiment](../evidence/adaptive-local-only.json) missed downstream buffering. Adding the time LG1 byte acknowledgements were overdue produced a [successful response](../evidence/adaptive.json) and a [full recovery trial](../evidence/adaptive-deep.json). With the same encoder and connection, the 117-second trial dropped to 2.5 and recovered through 3, 3.5 and 4 Mbps. Median five-second video rates estimated from frame counts were 2.55, 3.03, 3.51 and 4.06 Mbps. Each mock output independently decoded 3,431 video and 4,925 audio frames. No corruption, packet mismatches, queue overflows or reconnects were observed.
+- In [eight off-air SSH transfers](../evidence/home-cc.json), both 5.6 Mbps and 7 Mbps loads favored BBR on HOME's LG1 socket. At 7 Mbps, estimated delivery rates were 6.986–6.991 Mbps for BBR and 3.989–4.848 Mbps for CUBIC. These short sequential trials include the workstation link and are not capacity guarantees. No system-wide congestion control, firewall, routing or LG1 changes were made.
+- Installed the [media-only configuration](station.md#home-and-lg1-networking) off air. The signer PID stayed unchanged. With the real camera and overlay in preview, four 4.8 MB private checks at 4.2 Mbps completed in 9.235–9.247 seconds and two at 5.2 Mbps in 7.475–7.480 seconds. [Socket samples](../evidence/media-network.json) confirmed HOME outbound BBR and inbound CUBIC. LG1 already used BBR with fq. No new interface drops were observed during the sampled upload. Check real provider queues and independent public playback during a future live session.
 
 ### TV power checks · 23 December 2026
 

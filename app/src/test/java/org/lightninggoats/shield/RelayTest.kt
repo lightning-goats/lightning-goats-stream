@@ -112,11 +112,11 @@ class RelayTest {
         assertFalse(session.plaintext)
         val preview = StationProfile.preview(StationProfile.serialize(confirmed))
         assertFalse(preview.broadcast || preview.publish)
-        assertEquals(5000, preview.videoRate.kbps)
+        assertEquals(VideoRate.AUTO, preview.videoRate)
         assertEquals(VideoRate.DEFAULT, VideoRate.saved(-1))
-        assertEquals(listOf(1500, 2000, 2500, 3000, 4000, 5000, 6800), VideoRate.values().map { it.kbps })
+        assertEquals(listOf(0, 1, 1500, 2000, 2500, 3000, 4000, 5000, 6800), VideoRate.values().map { it.id })
         for (rate in VideoRate.values()) {
-            val saved = StationProfile.preview(StationProfile.serialize(camera), VideoRate.saved(rate.kbps))
+            val saved = StationProfile.preview(StationProfile.serialize(camera), VideoRate.saved(rate.id))
             val fresh = plan(profile("10.0.0.4", "10.0.0.2"), false, 7)
             assertEquals(rate, LabConfig.confirmed(saved, fresh).videoRate)
         }
