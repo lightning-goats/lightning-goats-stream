@@ -119,6 +119,18 @@ internal class SampleClock {
         threshold = sampleRate * 1_000_000L
     }
 
+    // The output is little-endian interleaved PCM. Share the calculation
+    // only when both interpolation endpoints match, including format changes.
+    fun writeStereo(pcm: java.nio.ByteBuffer, left: Int, right: Int, previousLeft: Int, previousRight: Int) {
+        val l = left + ((previousLeft - left) * phase / increment).toInt()
+        if (left == right && previousLeft == previousRight) {
+            pcm.putInt((l and 0xffff) or (l shl 16))
+        } else {
+            pcm.putShort(l.toShort())
+            pcm.putShort((right + (previousRight - right) * phase / increment).toShort())
+        }
+    }
+
     fun input() { phase += increment }
 
     fun next(): Boolean {

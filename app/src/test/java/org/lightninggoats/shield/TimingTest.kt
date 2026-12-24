@@ -69,6 +69,38 @@ class TimingTest {
         assertTrue(abs(timing.adjustmentUs) < 1500)
     }
 
+    @Test fun packedPcmMatchesIndependentChannelInterpolation() {
+        val expected = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val actual = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val values = intArrayOf(-32768, 32767, 0, -1, 1, 12345, -12345)
+        for (rate in listOf(8000, 16000, 44100, 48000, 96000)) {
+            val clock = SampleClock()
+            var previousLeft = 0
+            var previousRight = 0
+            for (error in listOf(-15000L, 0L, 120L, 15000L)) {
+                clock.prepare(rate, error)
+                repeat(1024) { n ->
+                    val left = values[n % values.size]
+                    val right = if (n % 8 < 4) left else values[(n + 2) % values.size]
+                    clock.input()
+                    while (clock.next()) {
+                        val phase = clock.fractionNumerator
+                        val divisor = clock.fractionDenominator
+                        expected.clear()
+                        expected.putShort((left + (previousLeft - left) * phase / divisor).toShort())
+                        expected.putShort((right + (previousRight - right) * phase / divisor).toShort())
+                        actual.clear()
+                        clock.writeStereo(actual, left, right, previousLeft, previousRight)
+                        assertEquals(4, actual.position())
+                        assertArrayEquals(expected.array(), actual.array())
+                    }
+                    previousLeft = left
+                    previousRight = right
+                }
+            }
+        }
+    }
+
     @Test fun exactRationalPcmCountAtCommonSourceRates() {
         for (rate in listOf(8000, 16000, 44100, 48000)) {
             val clock = SampleClock()

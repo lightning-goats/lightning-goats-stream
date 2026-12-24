@@ -83,7 +83,7 @@ internal class Audio(
         stats.put("audioEncoder", encoder!!.name)
     }
 
-    private fun submit(codec: MediaCodec, data: ByteArray, ptsUs: Long, drain: () -> Unit) {
+    private inline fun submit(codec: MediaCodec, data: ByteArray, ptsUs: Long, drain: () -> Unit) {
         while (active.get()) {
             val index = codec.dequeueInputBuffer(3000)
             if (index < 0) {
@@ -186,10 +186,7 @@ internal class Audio(
             val right = if (channels == 1) left else sample(data).toInt()
             sampleClock.input()
             while (sampleClock.next()) {
-                val phase = sampleClock.fractionNumerator
-                val denominator = sampleClock.fractionDenominator
-                pcm.putShort((left + (previousLeft - left) * phase / denominator).toShort())
-                pcm.putShort((right + (previousRight - right) * phase / denominator).toShort())
+                sampleClock.writeStereo(pcm, left, right, previousLeft, previousRight)
                 outputTime.advance()
                 if (!pcm.hasRemaining()) {
                     val stamp = outputTime.packetStartUs()

@@ -113,11 +113,15 @@ internal class TvAudio(
     private fun run() {
         try {
             while (active.get()) {
-                if (muted.get()) {
+                val block = if (muted.get()) {
                     releaseSpeaker()
                     ready.drainTo(available)
+                    // Unmuting resumes offers. Shutdown interrupts this wait.
+                    ready.take()
+                } else {
+                    // Recheck mute even when the camera has stopped delivering.
+                    ready.poll(20, TimeUnit.MILLISECONDS) ?: continue
                 }
-                val block = ready.poll(20, TimeUnit.MILLISECONDS) ?: continue
                 try {
                     if (!muted.get()) play(block)
                 } catch (_: RuntimeException) {

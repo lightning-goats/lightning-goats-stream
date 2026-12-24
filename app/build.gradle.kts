@@ -14,7 +14,7 @@ android {
         applicationId = "org.lightninggoats.shield.poc"
         minSdk = 29
         targetSdk = 35
-        versionCode = 21
+        versionCode = 22
         versionName = "1.1-studio"
         ndk { abiFilters += "arm64-v8a" }
     }

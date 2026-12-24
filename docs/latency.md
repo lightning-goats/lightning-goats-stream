@@ -65,3 +65,11 @@ The video RTP reader now transfers ownership of the assembled compressed picture
 A Fedora JVM comparison ran the compiled v20 and v21 readers on six passes of 1,800 synthetic H.264 frames each, fragmented into 1,400-byte payloads, including a 245,000-byte keyframe every 60 frames. A synchronous consumer copied each assembled compressed frame into a direct buffer. Every timestamp matched the expected 30 fps timeline and all passes returned the same CRC32. After warm-up, thread allocations per simulated minute were about 33.06 MB for v20 and 0.14–0.15 MB for v21. This measures input-path allocation churn with a prompt consumer. It excludes device decoding and does not predict total memory use or viewer latency.
 
 Separate release tests cover concurrent ownership transfer across 2,000 frames, pool exhaustion, duplicate release, a fragmented 600 kB picture and timestamp wrap. Hardware validation should compare GC activity, late decoder releases, repeated frames and A/V sync on the same 1080p camera profile.
+
+## V22 audio processing
+
+The Shield reported 16 kHz mono camera audio while broadcasting with the TV muted. When both channels share the current and preceding sample, the resampler now computes the interpolated value once and packs both channels into one little-endian write. Distinct channels retain independent interpolation. The output clock, AAC settings and monitor tap after encoder submission are unchanged.
+
+The muted TV worker now blocks until a fresh monitor block arrives or shutdown interrupts the wait. With sound on, the timed wait still permits speaker shutdown when camera packets stop. A Fedora JVM test with a simulated AudioTrack accepting 1,024 bytes at a time measured 50 timed waits per muted second before and zero after. Both paths completed 20 unmute and mute cycles, accepted exactly 81,920 bytes and stopped cleanly.
+
+In the final Fedora microbenchmark, median interpolation and packing time across nine passes of 60 seconds of 16 kHz mono input went from 15.50 to 11.91 ms. Distinct stereo measured 15.65 and 15.92 ms. This is a small CPU saving in one routine, with no measured viewer latency change. The release test compares exact PCM bytes across five rates, channel transitions and drift corrections. Confirm real HDMI mute and resume, broadcast audio continuity and A/V sync on the Shield after installation.
