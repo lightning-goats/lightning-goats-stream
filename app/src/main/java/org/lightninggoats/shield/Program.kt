@@ -152,13 +152,25 @@ internal class Program(
             stats.put("broadcast", config.broadcast)
             stats.put("encoderEnabled", config.encode)
             stats.put("startedNs", started)
+            // Composition and the encoder always share a 1080p viewport.
+            // The preview owns a different EGL context and viewport.
+            glViewport(0, 0, WIDTH, HEIGHT)
             val blit = Quad()
             check(glGetError() == GL_NO_ERROR)
             val tv = Preview(egl, surface, stats)
             preview = tv
+            // Only the first camera notification wakes the GL owner. Subsequent
+            // callbacks must leave the fixed 30 Hz presentation clock alone.
+            var firstImage = true
             sourceTexture = SurfaceTexture(image).apply {
                 setDefaultBufferSize(config.width, config.height)
-                setOnFrameAvailableListener({ callbacks.incrementAndGet() }, frameHandler)
+                setOnFrameAvailableListener({
+                    callbacks.incrementAndGet()
+                    if (firstImage) {
+                        firstImage = false
+                        LockSupport.unpark(owner)
+                    }
+                }, frameHandler)
             }
             val output = Surface(sourceTexture)
             inputSurface = output
@@ -172,6 +184,7 @@ internal class Program(
                 // The FBO is independent of EGL's default framebuffer. Keep the encoder
                 // surface current for the entire run, including TV detach/reattach.
                 egl.current(encoded)
+                glViewport(0, 0, WIDTH, HEIGHT)
                 stats.increment("encoderStarts")
             }
             if (config.encode) enableEncoder()
@@ -195,7 +208,7 @@ internal class Program(
                 }
                 if (callbacks.get() == 0 && lastImage == 0L) {
                     if (System.nanoTime() - started > 22_000_000_000L) error("No first image")
-                    LockSupport.parkNanos(1_000_000)
+                    LockSupport.parkNanos(50_000_000L)
                     continue
                 }
                 val epoch = timeline.originNs
@@ -242,10 +255,7 @@ internal class Program(
                 scene.draw(image, matrix, slot, aspect)
                 if (frame != null) glBindFramebuffer(GL_FRAMEBUFFER, 0)
                 if (encoding) {
-                    if (frame != null) {
-                        glViewport(0, 0, WIDTH, HEIGHT)
-                        blit.draw(frame.texture)
-                    }
+                    if (frame != null) blit.draw(frame.texture)
                     check(EGLExt.eglPresentationTimeANDROID(egl.display, encoded, timeline.stamp(slot)))
                     check(eglSwapBuffers(egl.display, encoded))
                     if (direct) stats.increment("directRenderFrames")

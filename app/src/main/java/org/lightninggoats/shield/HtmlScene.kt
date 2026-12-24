@@ -57,6 +57,10 @@ internal class HtmlScene(private val layer: HtmlLayer, fullFrame: Boolean) : Com
     private val html = quad.uniform("pageMatrix")
     private val aspect = quad.uniform("scale")
     private val visible = quad.uniform("ready")
+    private val cameraState = MatrixState()
+    private val pageState = MatrixState()
+    private var lastReady = false // Uniforms start at zero after link.
+
     init {
         glUseProgram(quad.program)
         glUniform1i(quad.uniform("page"), 1)
@@ -64,14 +68,18 @@ internal class HtmlScene(private val layer: HtmlLayer, fullFrame: Boolean) : Com
 
     override fun draw(source: Int, matrix: FloatArray, slot: Long, ratio: Float) {
         val ready = layer.latch()
-        glViewport(0, 0, WIDTH, HEIGHT)
-        glUseProgram(quad.program)
-        glUniformMatrix4fv(transform, 1, false, matrix, 0)
-        glUniformMatrix4fv(html, 1, false, layer.transform, 0)
-        if (aspect >= 0) glUniform2f(aspect, minOf(1f, ratio), minOf(1f, 1f / ratio))
-        glUniform1i(visible, if (ready) 1 else 0)
-        glActiveTexture(GL_TEXTURE1)
-        glBindTexture(GL_TEXTURE_EXTERNAL_OES, if (ready) layer.textureId else source)
-        quad.draw(source, GL_TEXTURE_EXTERNAL_OES)
+        quad.draw(source, GL_TEXTURE_EXTERNAL_OES) {
+            if (cameraState.changed(matrix)) glUniformMatrix4fv(transform, 1, false, matrix, 0)
+            if (ready && pageState.changed(layer.transform)) {
+                glUniformMatrix4fv(html, 1, false, layer.transform, 0)
+            }
+            if (aspect >= 0) glUniform2f(aspect, minOf(1f, ratio), minOf(1f, 1f / ratio))
+            if (ready != lastReady) {
+                glUniform1i(visible, if (ready) 1 else 0)
+                lastReady = ready
+            }
+            glActiveTexture(GL_TEXTURE1)
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, if (ready) layer.textureId else source)
+        }
     }
 }

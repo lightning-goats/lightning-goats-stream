@@ -6,6 +6,27 @@ import org.junit.Test
 import java.nio.ByteBuffer
 
 class MediaTest {
+    @Test fun transformSnapshotsFollowInPlaceChangesAndNewPrograms() {
+        val camera = MatrixState()
+        val page = MatrixState()
+        val values = FloatArray(16)
+        assertTrue(camera.changed(values))
+        assertFalse(camera.changed(values.copyOf()))
+        assertTrue(page.changed(values))
+        for (i in values.indices) {
+            values[i] = i + 0.5f
+            assertTrue(camera.changed(values))
+            assertFalse(camera.changed(values))
+        }
+        // Hidden page resumes after the producer has changed its transform.
+        assertTrue(page.changed(values))
+        assertFalse(page.changed(values))
+        assertTrue(MatrixState().changed(values))
+        values.fill(0f)
+        assertTrue(camera.changed(values))
+        assertTrue(page.changed(values))
+    }
+
     @Test fun repeatedAudioPrerollDoesNotDiscardPartialPacketsForever() {
         val time = PcmTimeline()
         val clock = SampleClock()

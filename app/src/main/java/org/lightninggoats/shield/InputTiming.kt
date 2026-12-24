@@ -139,3 +139,37 @@ internal class SampleClock {
         return true
     }
 }
+
+/** Bounded PTS history for late-output diagnostics only. Never assign a
+ * deadline until the decoder supplies the actual presentation timestamp.
+ * No media references survive queue handoff here. */
+internal class DecodeArrivals {
+    private val pts = LongArray(64)
+    private val arrivals = LongArray(pts.size)
+    private val submits = LongArray(pts.size)
+    private var count = 0
+    private var next = 0
+
+    @Synchronized fun record(ptsUs: Long, receivedNs: Long, submitNs: Long) {
+        pts[next] = ptsUs
+        arrivals[next] = receivedNs
+        submits[next] = submitNs
+        next = (next + 1) % pts.size
+        if (count < pts.size) count++
+    }
+
+    @Synchronized fun stage(ptsUs: Long, targetNs: Long): String {
+        var match = -1
+        for (i in 0 until count) {
+            if (pts[i] != ptsUs) continue
+            if (match >= 0) return "lateUnmatched"
+            match = i
+        }
+        return when {
+            match < 0 -> "lateUnmatched"
+            arrivals[match] > targetNs -> "lateAtInput"
+            submits[match] > targetNs -> "lateAtSubmit"
+            else -> "lateAtOutput"
+        }
+    }
+}

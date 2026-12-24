@@ -149,6 +149,7 @@ internal class Preview(
         var context = EGL_NO_CONTEXT
         var attached: Surface? = null
         var blit: Quad? = null
+        var letterboxed = false
         val width = IntArray(1)
         val height = IntArray(1)
         val presentation = Presentation(stats)
@@ -170,6 +171,10 @@ internal class Preview(
                             if (blit == null) blit = Quad()
                             eglQuerySurface(display, window, EGL_WIDTH, width, 0)
                             eglQuerySurface(display, window, EGL_HEIGHT, height, 0)
+                            val w = minOf(width[0], height[0] * 16 / 9)
+                            val h = minOf(height[0], width[0] * 9 / 16)
+                            letterboxed = w != width[0] || h != height[0]
+                            glViewport((width[0] - w) / 2, (height[0] - h) / 2, w, h)
                             stats.put("previewWidth", width[0])
                             stats.put("previewHeight", height[0])
                             stats.increment("attachments")
@@ -194,11 +199,7 @@ internal class Preview(
                     glDeleteSync(frame.ready)
                     frame.ready = 0L
                     val ready = stage(frame.slot, 1, received)
-                    val w = minOf(width[0], height[0] * 16 / 9)
-                    val h = minOf(height[0], width[0] * 9 / 16)
-                    // A full-window opaque blit replaces every pixel. Clear only bars.
-                    if (w != width[0] || h != height[0]) glClear(GL_COLOR_BUFFER_BIT)
-                    glViewport((width[0] - w) / 2, (height[0] - h) / 2, w, h)
+                    if (letterboxed) glClear(GL_COLOR_BUFFER_BIT)
                     reusable = false
                     blit!!.draw(frame.texture)
                     val consumed = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)

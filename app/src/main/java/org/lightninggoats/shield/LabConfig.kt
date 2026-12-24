@@ -180,6 +180,7 @@ internal class Stats {
         "directRenderFrames", "rendered", "overlayLatches", "overlayRepeats",
         "realtimeEncoder", "realtimeDecoder", "realtimeFallbackEncoder", "realtimeFallbackDecoder",
         "lowLatencyAdvertised", "decodePastTarget", "previewSwapOverFrame",
+        "lateAtInput", "lateAtSubmit", "lateAtOutput", "lateUnmatched",
         "previewReadyTimeout", "previewReadTimeout", "previewDropped", "overlayPaintMaxMs"
     ).joinToString(" ") { "$it=${value(it)}" } +
         " recoveryMs=$recoveryMs recoveryDelayMs=$recoveryDelayMs " +

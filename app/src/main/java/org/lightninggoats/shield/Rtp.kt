@@ -81,6 +81,7 @@ internal class AccessUnit(
     val size: Int = data.size, private val recycle: ArrayBlockingQueue<ByteArray>? = null
 ) {
     private var storage: ByteArray? = data
+    var receivedNs = 0L // Set by video input before queue handoff.
 
     // Audio uses exact-size arrays. Never expose a reusable video array.
     val bytes: ByteArray get() {

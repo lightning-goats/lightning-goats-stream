@@ -155,3 +155,33 @@ The installed APK matched the signed build. The package commit through the launc
 The initial sample about six seconds into the session had five missed slots and 40 HTML repeats. During the following 30.1 seconds, 902 program frames included 891 fresh overlay latches and 11 repeats. The sender advanced 900 video and 1,292 audio packets. No more slots were missed during the interval. The target was 4 Mbps.
 
 A later 60.1-second sample at a 4 Mbps target delivered 1,800 video and 2,584 audio packets. Of 1,801 rendered frames, 1,800 used a fresh HTML latch. There were four late decoder releases, four repeated camera frames and one overlay repeat. No additional missed slots, preview drops, GPU wait timeouts, audio overflows or publish retries appeared. These samples cannot isolate the effect of scheduling or measure viewer latency.
+
+## Local video waits after v26
+
+In 30.1 seconds v26 rendered 902 frames with five camera repeats, six outputs available past their target, five late releases and one repeated HTML frame. No new missed slots or publish retries appeared. This sample does not identify the cause of the late frames.
+
+The local candidate wakes the renderer on the first camera notification and leaves subsequent frames on the 30 Hz clock. A normal 33.3 ms deadline fits in one park. Stop unparks the renderer and interrupts the decoder. Decoder input blocks on the frame queue until arrival or shutdown. Video buffer waits use a 50 ms maximum instead of 10 ms. [MediaCodec dequeue](https://developer.android.com/reference/android/media/MediaCodec#dequeueOutputBuffer(android.media.MediaCodec.BufferInfo,%20long)) returns on availability. Neither the 200 ms LAN lead nor the bitrate policy changed.
+
+A Fedora JVM run of 180 frames at 30 Hz measured 360 versus 180 waits on the compiled frame thread. A queue modeling codec output delivered all 180 buffers with 540 versus zero empty timeouts. Frame deadline p95 lateness was 267 versus 291 microseconds, so this shows fewer wakeups without establishing a latency gain. Actual NVIDIA codec and power behavior require hardware testing.
+
+For each output available after its scheduled release, a 64-entry timestamp history identifies the first observed late stage. lateAtInput means the assembled picture reached the video queue after the target. lateAtSubmit means it first crossed the target before codec submission. lateAtOutput includes codec processing and drain-thread scheduling. Absent or duplicate timestamps count as lateUnmatched. These counters cannot distinguish camera capture delay from network delay.
+
+## Local GPU submission after v26
+
+Each Quad now uploads its 64 bytes of fixed geometry once and keeps the two attribute bindings in a context-local GLES 3 vertex array. The TV worker creates its own array. The encoder and TV still share the composed texture and retain their existing synchronization. Sampler units are assigned once and the composition program is selected once per draw.
+
+Release bytecode inspection shows that each draw replaces two attribute pointer calls, two enables and one sampler assignment with one vertex array bind. The HTML composition also removes one redundant program selection. With the HTML pass and both encoder and TV blits, that saves 13 GLES calls per complete frame, or 390 per second at 30 fps. Direct rendering without TV saves five per frame. This counts API calls and excludes initialization.
+
+A Fedora llvmpipe GLES 3 replay compared the v26 client arrays against static vertex arrays with the same 1080p shaders. Each of five inputs (hidden or visible HTML, transformed camera, pillarbox and letterbox) matched byte for byte on the corresponding direct, shared and TV paths. The TV used a second shared context with its own vertex array and a recreated surface mid-run. This does not measure NVIDIA driver time or actual HDMI behavior.
+
+## Local transform and viewport reuse after v26
+
+The GL owner continues to latch fresh camera and HTML images. Each HTML program now compares separate 16-float transform snapshots, uploads only changes and updates visibility only on transitions. A hidden page refreshes its matrix when shown if it changed. The 1080p program viewport is set at initialization and on encoder surface activation. The TV viewport and letterbox decision are recalculated on each window attachment.
+
+On Fedora llvmpipe, a 14-step sequence compared separate reference and cached programs at 1080p. It covered repeated draws, camera cropping, page flips while hidden, visibility transitions, both aspect corrections and TV surface recreation. All 42 corresponding direct, shared and preview images matched byte for byte. The two matrix and visibility uniform calls totaled 84 on the reference path and 12 with caching. At 30 fps with constant transforms, visibility and surfaces, three uniform updates and three viewport calls per frame are avoided with TV and encoder active. Actual change frequency and Tegra performance remain unmeasured.
+
+## Private v27 on the Shield
+
+The signed, non-debuggable replacement matched the installed APK hash. The Android commit command through the launch request took 2.4 seconds, excluding the manual pause and restart. Pairing, the saved camera and the 5 Mbps adaptive ceiling persisted. LG1 confirmed both routes, public discovery reported both providers live and HOME reported synchronized announcements and goal. Both NVIDIA codecs started with the scheduling hints. The first observation, about eight seconds into the session, showed three missed program slots and 42 overlay repeats.
+
+In the next 60.1 seconds the renderer, TV and visible HTML advanced 1,801 frames each. There were 1,789 fresh overlay latches and 12 repeats. The sender advanced 1,804 video and 2,588 audio packets with no retries. No additional missed slots, late decoder releases, preview drops, GPU wait timeouts or audio overflows were recorded. Two delayed acknowledgments reset the recovery timer, leaving the target at 4 Mbps. The operator confirmed normal, smooth camera and HTML on the TV. This checks operation and does not establish a change in end-to-end latency.

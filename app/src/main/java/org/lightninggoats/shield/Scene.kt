@@ -35,15 +35,23 @@ private fun shader(type: Int, text: String): Int {
     return id
 }
 
+/** One snapshot per shader uniform. SurfaceTexture rewrites the same
+ * array in place, so reference equality cannot detect a crop or flip. */
+internal class MatrixState {
+    private val previous = FloatArray(16)
+    private var initialized = false
+
+    fun changed(matrix: FloatArray): Boolean {
+        if (initialized && previous.contentEquals(matrix)) return false
+        matrix.copyInto(previous)
+        initialized = true
+        return true
+    }
+}
+
 internal class Quad(fragment: String = BLIT, vertex: String = VERTEX) {
     val program = glCreateProgram()
-    private val position: Int
-    private val uv: Int
-    private val image: Int
-    private val vertices = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-        put(floatArrayOf(-1f,-1f,0f,0f, 1f,-1f,1f,0f, -1f,1f,0f,1f, 1f,1f,1f,1f))
-        position(0)
-    }
+    private val vertexArray: Int
 
     init {
         val vs = shader(GL_VERTEX_SHADER, vertex)
@@ -56,24 +64,45 @@ internal class Quad(fragment: String = BLIT, vertex: String = VERTEX) {
         val status = IntArray(1)
         glGetProgramiv(program, GL_LINK_STATUS, status, 0)
         check(status[0] == GL_TRUE) { glGetProgramInfoLog(program) }
-        position = glGetAttribLocation(program, "position")
-        uv = glGetAttribLocation(program, "uv")
-        image = uniform("image")
+        glUseProgram(program)
+        glUniform1i(uniform("image"), 0)
+
+        // A Quad lives in one EGL context. In particular the TV worker must
+        // create its own VAO even though it shares textures with the producer.
+        val vertices = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        vertices.put(floatArrayOf(-1f,-1f,0f,0f, 1f,-1f,1f,0f, -1f,1f,0f,1f, 1f,1f,1f,1f))
+        vertices.flip()
+        val names = IntArray(1)
+        glGenVertexArrays(1, names, 0)
+        vertexArray = names[0]
+        check(vertexArray != 0)
+        glBindVertexArray(vertexArray)
+        glGenBuffers(1, names, 0)
+        check(names[0] != 0)
+        glBindBuffer(GL_ARRAY_BUFFER, names[0])
+        glBufferData(GL_ARRAY_BUFFER, vertices.remaining() * 4, vertices, GL_STATIC_DRAW)
+        attribute("position", 0)
+        attribute("uv", 8)
+        glBindBuffer(GL_ARRAY_BUFFER, 0)
+        glBindVertexArray(0)
+        check(glGetError() == GL_NO_ERROR)
+    }
+
+    private fun attribute(name: String, offset: Int) {
+        val location = glGetAttribLocation(program, name)
+        check(location >= 0)
+        glVertexAttribPointer(location, 2, GL_FLOAT, false, 16, offset)
+        glEnableVertexAttribArray(location)
     }
 
     fun uniform(name: String) = glGetUniformLocation(program, name)
 
-    fun draw(id: Int, target: Int = GL_TEXTURE_2D) {
+    inline fun draw(id: Int, target: Int = GL_TEXTURE_2D, setup: () -> Unit = {}) {
         glUseProgram(program)
+        setup()
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(target, id)
-        glUniform1i(image, 0)
-        vertices.position(0)
-        glVertexAttribPointer(position, 2, GL_FLOAT, false, 16, vertices)
-        glEnableVertexAttribArray(position)
-        vertices.position(2)
-        glVertexAttribPointer(uv, 2, GL_FLOAT, false, 16, vertices)
-        glEnableVertexAttribArray(uv)
+        glBindVertexArray(vertexArray)
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
     }
 
@@ -138,25 +167,25 @@ internal class Scene(fixture: Boolean) : Composition {
     private val counter = quad.uniform("slot")
     private val time = quad.uniform("seconds")
     private val aspect = quad.uniform("scale")
-    private val qr = quad.uniform("qr")
-    private val atlas = quad.uniform("atlas")
+    init {
+        glUseProgram(quad.program)
+        glUniform1i(quad.uniform("qr"), 1)
+        glUniform1i(quad.uniform("atlas"), 2)
+    }
     private val codes = intArrayOf(qrTexture("SHIELD-G1-A"), qrTexture("SHIELD-G1-B"))
     private val glyphs = atlasTexture(fixture)
 
     override fun draw(source: Int, matrix: FloatArray, slot: Long, ratio: Float) {
-        glViewport(0, 0, WIDTH, HEIGHT)
-        glUseProgram(quad.program)
-        glUniformMatrix4fv(transform, 1, false, matrix, 0)
-        glUniform1f(counter, (slot % 1048576).toFloat())
-        glUniform1f(time, ((System.currentTimeMillis() / 1000) % 86400).toFloat())
-        glUniform2f(aspect, minOf(1f, ratio), minOf(1f, 1f / ratio))
-        glActiveTexture(GL_TEXTURE1)
-        glBindTexture(GL_TEXTURE_2D, codes[((slot / 150) % 2).toInt()])
-        glUniform1i(qr, 1)
-        glActiveTexture(GL_TEXTURE2)
-        glBindTexture(GL_TEXTURE_2D, glyphs)
-        glUniform1i(atlas, 2)
-        quad.draw(source, GL_TEXTURE_EXTERNAL_OES)
+        quad.draw(source, GL_TEXTURE_EXTERNAL_OES) {
+            glUniformMatrix4fv(transform, 1, false, matrix, 0)
+            glUniform1f(counter, (slot % 1048576).toFloat())
+            glUniform1f(time, ((System.currentTimeMillis() / 1000) % 86400).toFloat())
+            glUniform2f(aspect, minOf(1f, ratio), minOf(1f, 1f / ratio))
+            glActiveTexture(GL_TEXTURE1)
+            glBindTexture(GL_TEXTURE_2D, codes[((slot / 150) % 2).toInt()])
+            glActiveTexture(GL_TEXTURE2)
+            glBindTexture(GL_TEXTURE_2D, glyphs)
+        }
     }
 
     companion object {

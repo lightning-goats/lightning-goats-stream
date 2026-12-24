@@ -10,15 +10,25 @@ import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.LockSupport
 
-internal fun waitFor(deadlineNs: Long, running: AtomicBoolean) {
+// A codec wait returns immediately when a buffer arrives. Allow a full
+// 30 Hz frame plus jitter before checking for shutdown on a quiet codec.
+internal const val VIDEO_BUFFER_WAIT_US = 50_000L
+
+internal fun waitFor(deadlineNs: Long, running: AtomicBoolean) =
+    waitUntilFrame(deadlineNs, running, System::nanoTime, LockSupport::parkNanos)
+
+internal inline fun waitUntilFrame(
+    deadlineNs: Long, running: AtomicBoolean, now: () -> Long, park: (Long) -> Unit
+) {
     while (running.get()) {
-        val remaining = deadlineNs - System.nanoTime()
+        val remaining = deadlineNs - now()
         if (remaining <= 0 || Thread.interrupted()) return
-        LockSupport.parkNanos(minOf(remaining, 25_000_000L))
+        // Program.stop unparks the owner and decoder close interrupts the
+        // drain. Still bound waits for a discontinuous camera timestamp.
+        park(minOf(remaining, 100_000_000L))
     }
 }
 
@@ -87,6 +97,7 @@ internal class VideoDecoder(
 ) : Closeable {
     private val active = AtomicBoolean(true)
     private val frames = ArrayBlockingQueue<AccessUnit>(24)
+    private val arrivals = DecodeArrivals()
     private val codec: MediaCodec
     private val feed = Thread({ guarded("videoInput", ::queue) }, "G1-VideoIn")
     private val drain = Thread({ guarded("videoOutput", ::decode) }, "G1-VideoOut")
@@ -111,6 +122,7 @@ internal class VideoDecoder(
     }
 
     fun input(unit: AccessUnit) {
+        unit.receivedNs = System.nanoTime()
         if (!frames.offer(unit)) {
             unit.release()
             stats.increment("decoderOverflow")
@@ -129,14 +141,15 @@ internal class VideoDecoder(
 
     private fun queue() {
         while (active.get()) {
-            val unit = frames.poll(100, TimeUnit.MILLISECONDS) ?: continue
+            val unit = frames.take() // close() interrupts this wait.
             try {
                 while (active.get()) {
-                    val index = codec.dequeueInputBuffer(10000)
+                    val index = codec.dequeueInputBuffer(VIDEO_BUFFER_WAIT_US)
                     if (index < 0) continue
                     val input = checkNotNull(codec.getInputBuffer(index))
                     input.clear()
                     unit.copyTo(input)
+                    arrivals.record(unit.ptsUs, unit.receivedNs, System.nanoTime())
                     codec.queueInputBuffer(index, 0, unit.size, unit.ptsUs, 0)
                     break
                 }
@@ -150,7 +163,7 @@ internal class VideoDecoder(
         val info = MediaCodec.BufferInfo()
         val schedule = VideoSchedule()
         while (active.get()) {
-            val index = codec.dequeueOutputBuffer(info, 10000)
+            val index = codec.dequeueOutputBuffer(info, VIDEO_BUFFER_WAIT_US)
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 stats.put("decoded", Capabilities.format(codec.outputFormat))
             } else if (index >= 0) {
@@ -163,7 +176,10 @@ internal class VideoDecoder(
                 }
                 val target = timeline.originNs + timeline.stamp(slot) - 500_000_000L / FPS
                 // Distinguish late codec output from a late wake after a timely decode.
-                if (available > target) stats.increment("decodePastTarget")
+                if (available > target) {
+                    stats.increment("decodePastTarget")
+                    stats.increment(arrivals.stage(info.presentationTimeUs, target))
+                }
                 waitFor(target, active)
                 if (System.nanoTime() > target + 20_000_000L) stats.increment("lateDecode")
                 codec.releaseOutputBuffer(index, active.get())
@@ -254,7 +270,7 @@ internal class VideoEncoder(
         try {
             if (local != null) mux = MediaMuxer(local.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             while (running.get()) {
-                val index = codec.dequeueOutputBuffer(info, 10000)
+                val index = codec.dequeueOutputBuffer(info, VIDEO_BUFFER_WAIT_US)
                 if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val format = codec.outputFormat
                     stats.put("encoded", Capabilities.format(format))

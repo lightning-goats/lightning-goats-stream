@@ -5,6 +5,52 @@ import org.junit.Test
 import kotlin.math.abs
 
 class TimingTest {
+    @Test fun normalFrameNeedsOneWaitAndEarlyWakesKeepTheOriginalDeadline() {
+        val active = java.util.concurrent.atomic.AtomicBoolean(true)
+        var now = 0L
+        val waits = mutableListOf<Long>()
+        val period = 1_000_000_000L / FPS
+        waitUntilFrame(period, active, { now }) { waits.add(it); now += it }
+        assertEquals(listOf(period), waits)
+        waits.clear()
+        waitUntilFrame(period * 2, active, { now }) {
+            waits.add(it)
+            now += if (waits.size == 1) 123L else it
+        }
+        assertEquals(listOf(period, period - 123), waits)
+        assertEquals(period * 2, now)
+        waitUntilFrame(now - 1, active, { now }) { fail("Past deadline") }
+    }
+
+    @Test fun quietVideoWorkersCanStopWithoutWaitingForAnotherFrame() {
+        val active = java.util.concurrent.atomic.AtomicBoolean(true)
+        var calls = 0
+        waitUntilFrame(10_000_000_000L, active, { 0L }) {
+            assertTrue(it <= 100_000_000L)
+            active.set(false)
+            calls++
+        }
+        assertEquals(1, calls)
+        assertTrue(VIDEO_BUFFER_WAIT_US > 1_000_000L / FPS)
+        assertTrue(VIDEO_BUFFER_WAIT_US < 250_000L)
+    }
+
+    @Test fun lateStageUsesActualOutputPtsEvenWhenReorderedOrEvicted() {
+        val history = DecodeArrivals()
+        assertEquals("lateUnmatched", history.stage(0, 100))
+        history.record(0, 101, 105)
+        history.record(2, 90, 100)
+        history.record(1, 100, 101)
+        assertEquals("lateAtInput", history.stage(0, 100))
+        assertEquals("lateAtSubmit", history.stage(1, 100))
+        assertEquals("lateAtOutput", history.stage(2, 100))
+        history.record(1, 101, 102)
+        assertEquals("lateUnmatched", history.stage(1, 100))
+        repeat(64) { history.record(it + 3L, 80, 90) }
+        assertEquals("lateUnmatched", history.stage(0, 100))
+        assertEquals("lateAtOutput", history.stage(66, 100))
+    }
+
     @Test fun onlyShieldProAvcRequestsRealTimeScheduling() {
         val encoder = "OMX.Nvidia.h264.encoder"
         val decoder = "OMX.Nvidia.h264.decode"
