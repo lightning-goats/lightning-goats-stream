@@ -48,6 +48,56 @@ class RelayTest {
         assertArrayEquals(source.copyOfRange(1, 4722) + source.copyOf(2361), output.toByteArray())
     }
 
+    @Test fun healthyIdleCreditIsCappedAndCannotBeSpentTwice() {
+        val output = ByteArrayOutputStream()
+        var now = 0L
+        val pacer = RelayPacer(output, 4000, { now }, { now += it })
+        fun frame(bytes: Int, healthy: Boolean = true): Long {
+            val start = now
+            pacer.beginFrame(healthy)
+            pacer.write(ByteArray(bytes))
+            pacer.endFrame()
+            return now - start
+        }
+        assertEquals(4_720_000L, frame(4720))
+        now += 90_000_000
+        // 16 chunks, the last one starts after 15 chunks less 32 KiB credit.
+        assertEquals((15 * 2360 - 32768) * 2000L, frame(16 * 2360))
+        assertEquals(9_440_000L, frame(4720))
+        now += 90_000_000
+        assertEquals(4_720_000L, frame(4720, false))
+        now += 90_000_000
+        assertEquals(4_720_000L, frame(4720))
+        now += 101_000_000
+        assertEquals(4_720_000L, frame(4720))
+        assertEquals(16 * 2360 + 5 * 4720, output.size())
+    }
+
+    @Test fun blockedSinkDiscardsCreditAcrossFrames() {
+        var now = 0L
+        var block = false
+        val output = object : ByteArrayOutputStream() {
+            override fun write(data: ByteArray, off: Int, len: Int) {
+                if (block) { now += 20_000_000; block = false }
+                super.write(data, off, len)
+            }
+        }
+        val pacer = RelayPacer(output, 4000, { now }, { now += it })
+        pacer.beginFrame(true)
+        pacer.write(ByteArray(2360))
+        pacer.endFrame()
+        now += 90_000_000
+        block = true
+        pacer.beginFrame(true)
+        pacer.write(ByteArray(7080))
+        pacer.endFrame()
+        assertEquals(114_720_000L, now)
+        now += 90_000_000
+        pacer.beginFrame(true)
+        pacer.write(ByteArray(4720))
+        assertEquals(209_440_000L, now)
+    }
+
     @Test fun monitoringRetriesPartialWritesAndNeverReusesTheEncodersPcmBuffer() {
         val block = MonitorBlock()
         val original = ByteArray(4096) { it.toByte() }

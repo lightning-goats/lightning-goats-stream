@@ -16,13 +16,42 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Smooth keyframe bursts before TLS. Never bank unused bandwidth across stalls. */
+/** Smooth keyframe bursts before TLS. Earn bounded credit only between healthy media frames. */
 internal class RelayPacer(
     private val sink: OutputStream, private val kbps: Int,
     private val clock: () -> Long = System::nanoTime,
     private val sleep: (Long) -> Unit = { TimeUnit.NANOSECONDS.sleep(it) }
 ) : OutputStream() {
     private var next: Long? = null
+    private val maxCreditNs = 32768L * 8_000_000L / kbps
+    private var creditNs = 0L
+    private var idleSince: Long? = null
+    private var healthyFrame = false
+
+    // Only the relay media sender marks frame boundaries. Handshakes and
+    // upload diagnostics retain strict spacing. Never cancel outstanding debt.
+    fun beginFrame(healthy: Boolean) {
+        val now = clock()
+        val end = idleSince
+        if (healthy && end != null && now - end in 0L..100_000_000L) {
+            val unused = (now - maxOf(end, next ?: end)).coerceAtLeast(0L)
+            if (unused > 0L) next = now // This idle time is already counted in credit.
+            creditNs = minOf(maxCreditNs, creditNs + unused)
+        } else creditNs = 0L
+        idleSince = null
+        healthyFrame = healthy
+    }
+
+    fun endFrame() {
+        if (healthyFrame) idleSince = clock()
+        healthyFrame = false
+    }
+
+    private fun stalled() {
+        healthyFrame = false
+        creditNs = 0L
+    }
+
     override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
     override fun write(data: ByteArray, off: Int, len: Int) {
         var sent = 0
@@ -33,8 +62,12 @@ internal class RelayPacer(
             if (delay > 0) sleep(delay)
             val now = clock()
             // Allow one millisecond of scheduler jitter without accumulating drift.
-            next = ((next ?: now).takeIf { now - it <= 1_000_000L } ?: now) + count * 8_000_000L / kbps
+            val duration = count * 8_000_000L / kbps
+            val used = minOf(creditNs, duration)
+            creditNs -= used
+            next = ((next ?: now).takeIf { now - it <= 1_000_000L } ?: now) + duration - used
             sink.write(data, off + sent, count)
+            if (clock() - now >= 10_000_000L) stalled()
             sent += count
         }
     }
@@ -136,6 +169,13 @@ private class LabConnection(private val config: LabConfig, private val stats: St
     private val acknowledgements = AckWindow()
     fun overdueMs(now: Long) = acknowledgements.overdueMs(now)
 
+    private var pacer: RelayPacer? = null
+    fun beginFrame(packet: Packet, now: Long) {
+        pacer?.beginFrame(now - packet.queuedNs <= 200_000_000L &&
+            now - lastReceiptNs <= 2_000_000_000L && overdueMs(now) <= 200)
+    }
+    fun endFrame() { pacer?.endFrame() }
+
     fun observeSend(stats: Stats, connection: Int, slot: Long) {
         val values = counters ?: return
         if (socket.isClosed) return
@@ -155,7 +195,7 @@ private class LabConnection(private val config: LabConfig, private val stats: St
             connect(InetSocketAddress(config.sink, config.sinkPort), 3500)
         }
         val sink = transport.getOutputStream()
-        val paced = if (plan == null) sink else RelayPacer(sink, (config.videoRate.ceiling + 200) * 115 / 100)
+        val paced = if (plan == null) sink else RelayPacer(sink, (config.videoRate.ceiling + 200) * 115 / 100).also { pacer = it }
         output = DataOutputStream(BufferedOutputStream(paced, 65536))
         input = DataInputStream(BufferedInputStream(transport.getInputStream()))
         output.writeByte(3)
@@ -471,6 +511,7 @@ internal class Publisher(
                     if (packet.ptsUs < origin) continue
                     val before = System.nanoTime()
                     try {
+                        link.beginFrame(packet, before)
                         while (bufferedAudio.isNotEmpty() && bufferedAudio.first().ptsUs <= packet.ptsUs) {
                             val sample = bufferedAudio.removeFirst()
                             if (sample.ptsUs >= maxOf(origin, recovery.floorUs)) {
@@ -480,6 +521,7 @@ internal class Publisher(
                         }
                         stats.put("interleaveQueue", bufferedAudio.size)
                         link.sample(packet, ((packet.ptsUs - origin + 500) / 1000).toInt())
+                        link.endFrame()
                         stats.increment("sentVideo")
                         stats.increment("sentVideoBytes", packet.bytes.size.toLong())
                     } finally {

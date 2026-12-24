@@ -128,7 +128,7 @@ class MediaTest {
         val direct = LabConfig(JSONObject().put("source", "192.168.1.4").put("sink", "192.168.1.4"))
         val camera = LabConfig(JSONObject().put("fixture", false).put("source", "192.168.1.5"))
         assertEquals(360_000L, loopback.playoutLeadUs)
-        assertEquals(240_000L, direct.playoutLeadUs)
+        assertEquals(200_000L, direct.playoutLeadUs)
         assertEquals(direct.playoutLeadUs, camera.playoutLeadUs)
         for (test in listOf(loopback, direct, camera)) {
             val t = Timeline(test.playoutLeadUs)

@@ -82,7 +82,7 @@ internal class LabConfig private constructor(json: JSONObject, val relay: RelayP
     }
     // ADB reverse coalesces RTSP data into bursts. Keep the lower lead time
     // for direct LAN fixtures and cameras and report the difference.
-    val playoutLeadUs = if (fixture && camera.isLoopbackAddress) 360_000L else 240_000L
+    val playoutLeadUs = if (fixture && camera.isLoopbackAddress) 360_000L else LAN_LEAD_US
 
     init {
         require(json.keys().asSequence().all { it in allowed })
@@ -111,7 +111,9 @@ internal class LabConfig private constructor(json: JSONObject, val relay: RelayP
     }
 }
 
-internal class Timeline(val leadUs: Long = 240_000L) {
+private const val LAN_LEAD_US = 200_000L
+
+internal class Timeline(val leadUs: Long = LAN_LEAD_US) {
     private val epoch = AtomicLong()
     val originNs: Long get() = epoch.get()
     fun start(): Long {
@@ -154,6 +156,7 @@ internal class Stats {
         System.nanoTime() - data.optLong("receiptNs") in 0..3_000_000_000L
 
     @Synchronized fun mediaCounters() = listOf(
+        "playoutLeadUs", "lateDecode", "repeats", "missed", "monitorDrops", "audioOverflow",
         "targetVideoKbps", "rateChanges", "oldestMs", "ackOverdueMs", "publishOverflows",
         "publishRetries", "sentVideo", "sentVideoBytes", "sentAudio", "receipts", "swaps", "htmlFrames"
     ).joinToString(" ") { "$it=${data.optLong(it)}" }

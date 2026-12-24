@@ -18,14 +18,16 @@ Select **Settings → Bitrate → Auto 2.5–4 Mbps** before preview. This is th
 Auto tracks the oldest queued packet and overdue LG1 acknowledgements. LG1 acknowledges about every megabyte. The timer starts after enough bytes have been written for an acknowledgement to be due. It sees congestion hidden by intermediate buffers but cannot measure viewer playback or either downstream provider.
 
 - After 500 ms at or above 700 ms of delay, or immediately at 1.3 s, step down through 3.5, 3 and 2.5 Mbps. The normal cooldown is 1.5 s. At 2.4 s or a queue overflow, go straight to 2.5 Mbps.
-- Recover one step per 30 seconds at or below 200 ms of delay. In **Auto 2.5–5 Mbps**, version 17 can advance from 4 to 5 after 120 seconds on one connection. Local delays above 200 ms must stay below 700 ms, last less than one second each and total at most 30 seconds. Promotion waits for the queue to drain to 200 ms or less. An LG1 acknowledgment overdue by more than 200 ms, a sample gap over one second or a breached limit restarts qualification. A connection change or rate change also resets qualification. The higher ceiling remains experimental.
+- Starting with v18, recovery below 4 Mbps takes 30 seconds per step. The optional 4 to 5 Mbps step takes 120 seconds. Local queue delays above 200 ms must stay below 700 ms, last less than one second each and occupy at most 25% of the interval. The queue must drain to 200 ms or less before the rate increases. An LG1 acknowledgment overdue by more than 200 ms, a sample gap over one second, an overflow or a breached limit restarts qualification. A connection change or rate change also resets qualification. The higher ceiling remains experimental.
 - To revert, stop the program and select fixed 4 Mbps, or 3 Mbps for additional headroom. Other fixed options are 1.5, 2, 2.5, 5 and 6.8 Mbps.
 
 For an isolated hardware check, select Auto 2.5–4 and leave the TV in standby inside the app. Run `.private/venv/bin/python tools/check_adaptive.py` on the configured workstation, optionally with `--deep`. The test uses a disposable lab grant, an RTSP fixture and two loopback receivers. It ends the test and leaves the TV off air.
 
 ## Upload buffering
 
-The relay sender paces large keyframes in small writes. Its queue holds up to 320 audio and video packets or four seconds, whichever comes first. This is a limit on backlog. The sender does not wait for the queue to fill. During connection setup and backoff it discards frames and requests a fresh keyframe when connected.
+The relay sender paces large keyframes in small writes. Starting in v18 it can save up to 32 KiB of unused sending capacity between healthy media frames. The sustained pacing rate stays at 115% of the selected ceiling plus audio allowance, calculated as `(ceilingKbps + 200) * 115 / 100`. A write lasting at least 10 ms, an idle interval over 100 ms, a new connection, a frame queued over 200 ms, an overdue acknowledgment beyond 200 ms or a relay status receipt older than two seconds clears credit. Upload diagnostics keep strict spacing.
+
+The relay queue holds up to 320 audio and video packets or four seconds, whichever comes first. This is a limit on backlog. The sender does not wait for the queue to fill. During connection setup and backoff it discards frames and requests a fresh keyframe when connected.
 
 On a queue overrun the sender discards stale frames and requests a new keyframe without intentionally disconnecting LG1. Viewers may see a skip. The sender keeps the original timeline and discards late audio before that keyframe. Socket failures and missing relay receipts still cause retries. If the path consistently falls behind, reduce the shared bitrate or switch to HOME off air.
 

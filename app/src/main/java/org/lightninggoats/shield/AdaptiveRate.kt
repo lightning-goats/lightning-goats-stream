@@ -10,10 +10,9 @@ internal class AdaptiveRate(private val ceiling: Int) {
     val target get() = steps[index]
     private var connection: Any? = null
     private var overflows = 0
-    private var cleanSince: Long? = null
     private var busySince: Long? = null
     private var nextDrop = 0L
-    private val boost = BoostWindow()
+    private val recovery = RecoveryWindow()
     private var disabled = false
 
     init { require(ceiling == 4000 || ceiling == 5000) }
@@ -21,23 +20,23 @@ internal class AdaptiveRate(private val ceiling: Int) {
     fun update(ms: Long, input: Pressure?, apply: (Int) -> Boolean) {
         if (disabled) return
         if (input == null || input.connection !== connection) {
-            boost.reset()
+            recovery.reset()
             connection = input?.connection
             overflows = input?.overflows ?: 0
             busySince = null
-            cleanSince = null
             if (input == null) return
         }
         val lost = input.overflows != overflows
         overflows = input.overflows
         val age = input.ageMs
         if (age >= 700) busySince = busySince ?: ms else busySince = null
-        if (age <= 200 && !lost) cleanSince = cleanSince ?: ms else cleanSince = null
-        val promote = target == 4000 && ceiling == 5000 && !lost && boost.ready(ms, input)
+        if (lost) recovery.reset()
+        val windowMs = if (target == 4000) 120_000L else 30_000L
+        val promote = target < ceiling && !lost && recovery.ready(ms, input, windowMs)
         val next = when {
             lost || age >= 2400 -> 0
             ms >= nextDrop && (age >= 1300 || ms - (busySince ?: ms) >= 500) -> maxOf(0, index - 1)
-            promote || (target < 4000 && ms - (cleanSince ?: ms) >= 30000) -> index + 1
+            promote -> index + 1
             else -> index
         }
         if (next == index) return
@@ -45,17 +44,16 @@ internal class AdaptiveRate(private val ceiling: Int) {
             disabled = true
             return
         }
-        boost.reset()
+        recovery.reset()
         index = next
         nextDrop = ms + 1500
         busySince = null
-        cleanSince = null
     }
 }
 
-/** Only the optional 4 -> 5 step tolerates local keyframe bursts.
+/** Allow brief local bursts for up to a quarter of each recovery interval.
  * Charge elapsed time to the previous sample, independent of encoder FPS. */
-private class BoostWindow {
+private class RecoveryWindow {
     private var start: Long? = null
     private var previous = 0L
     private var burst: Long? = null
@@ -67,12 +65,12 @@ private class BoostWindow {
         delayedMs = 0
     }
 
-    fun ready(ms: Long, input: Pressure): Boolean {
+    fun ready(ms: Long, input: Pressure, windowMs: Long): Boolean {
         if (start != null && ms - previous !in 0L..1000L) reset()
         if (burst != null) delayedMs += ms - previous
         previous = ms
         if (input.ackOverdueMs > 200 || input.ageMs >= 700 ||
-            ms - (burst ?: ms) >= 1000 || delayedMs > 30000) {
+            ms - (burst ?: ms) >= 1000 || delayedMs > windowMs / 4) {
             reset()
             return false
         }
@@ -82,7 +80,7 @@ private class BoostWindow {
         }
         burst = null
         val since = start ?: ms.also { start = it }
-        return ms - since >= 120000
+        return ms - since >= windowMs
     }
 }
 
