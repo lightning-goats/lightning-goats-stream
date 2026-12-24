@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import subprocess
 import tempfile
 import time
 
 import av
 import numpy as np
 
+from build_relay import local_version
 from device import ROOT, RunError
 from fixture import CACHE, Clip
 from receiver import APP, Receiver
@@ -28,7 +30,11 @@ from relay.status import Detector, PublisherStatus, publisher_signal, IDLE, LIVE
 from run_g1 import EVIDENCE, save
 from wire import ffprobe, marker, packet_summary, packets, read_arrivals, yuv
 
-MODULE = ROOT / ".private/relay-build/nginx-1.30.8/objs/ngx_rtmp_module.so"
+# Keep offline unit tests and the mock receiver usable without local nginx.
+try:
+    MODULE = ROOT / f".private/relay-build/nginx-{local_version()}/objs/ngx_rtmp_module.so"
+except (OSError, ValueError, subprocess.SubprocessError):
+    MODULE = ROOT / ".private/relay-build/unavailable"
 
 
 class Mock(Receiver):

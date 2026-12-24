@@ -14,9 +14,9 @@ PRIVATE = Path(__file__).resolve().parents[1] / ".private"
 REF = PRIVATE / "ref"
 BUILD = PRIVATE / "relay-build"
 RTMP = "nginx-rtmp-module-" + IDENTIFIER
-LOCAL = "1.30.8"
+LEGACY = "1.30.8"
 RELEASES = {
-    LOCAL: ("pluknet", "D6786CE303D9A9022998DC6CC8464D549AF75C0A",
+    LEGACY: ("pluknet", "D6786CE303D9A9022998DC6CC8464D549AF75C0A",
             "f867314ada32e717b949930859656c48a72dc6657aec598db58af2f98a40e1c1"),
     NGINX: ("arut", "43387825DDB1BB97EC36BA5D007C8D7C15D87369",
             "ac9d2bdee6da1f98e12eedf25775048dab2ca2253a4979f54f0402eaaf414039"),
@@ -32,6 +32,14 @@ SOURCES = {
                              "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"),
 }
 MODULE = Path("objs/ngx_rtmp_module.so")
+
+
+def local_version():
+    result = subprocess.run(["nginx", "-v"], check=True, capture_output=True, text=True, timeout=5)
+    version = result.stderr.strip().removeprefix("nginx version: nginx/")
+    if version not in RELEASES:
+        raise ValueError("Local nginx needs a matching verified RTMP module")
+    return version
 
 
 def check_file(path, digest):
@@ -123,7 +131,7 @@ def build(fetch, check):
                 print("Keeping existing module", version, flush=True)
                 continue
             built = compile_module(work, archive, version)
-            if version == LOCAL:
+            if version == local_version():
                 from relay.nginx import Instance
                 from relay.egress import Target
                 pushes = [Target(n, "rtmps://127.0.0.1:43003/g1-laboratory",

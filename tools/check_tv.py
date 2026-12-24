@@ -181,8 +181,15 @@ def exercise(device, control, lab, report, options, references):
     check(not report["final"].get("error"), "The app stopped unexpectedly")
     check(report["final"].get("rtspSessions") == 1 and report["final"].get("encoderStarts") == 1,
           "Pause replaced the camera or encoder")
-    press(device, "right")
-    press(device, "right")
+    # A paired TV has an additional Go live button on the idle panel.
+    # Navigate past it without activating it and confirm focus before OK.
+    for _ in range(3):
+        idle = control.call("status")
+        check(not any(idle[k] for k in ("running", "streaming", "broadcasting", "pairing")),
+              "Expected idle TV after ending the private test")
+        if idle["focus"] == "exit":
+            break
+        press(device, "right")
     click(device, control, "exit")
     report["exit"] = no_window(device)
     check(report["exit"], "Exit did not close the TV task")
