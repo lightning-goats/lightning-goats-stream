@@ -77,36 +77,67 @@ internal class RelayPacer(
 
 internal fun ByteBuffer.copyBytes(): ByteArray = ByteArray(remaining()).also { duplicate().get(it) }
 
-internal fun nalUnits(bytes: ByteArray): List<ByteArray> {
-    fun prefix(i: Int): Int {
-        if (i + 2 >= bytes.size || bytes[i].toInt() != 0 || bytes[i+1].toInt() != 0) return 0
-        if (bytes[i+2].toInt() == 1) return 3
-        return if (i + 3 < bytes.size && bytes[i+2].toInt() == 0 && bytes[i+3].toInt() == 1) 4 else 0
-    }
-    if (prefix(0) == 0) {
-        if (bytes.isNotEmpty() && bytes.u8(0) and 31 in 1..23) return listOf(bytes)
-        val buffer = ByteBuffer.wrap(bytes)
-        return buildList {
-            while (buffer.hasRemaining()) {
-                val length = buffer.int
-                require(length in 1..buffer.remaining())
-                add(ByteArray(length).also { buffer.get(it) })
-            }
+internal fun nalUnits(bytes: ByteArray): List<ByteArray> = buildList {
+    visitNals(bytes) { offset, size -> add(bytes.copyOfRange(offset, offset + size)) }
+}
+
+private fun prefix(bytes: ByteArray, i: Int): Int {
+    if (i + 2 >= bytes.size || bytes[i].toInt() != 0 || bytes[i+1].toInt() != 0) return 0
+    if (bytes[i+2].toInt() == 1) return 3
+    return if (i + 3 < bytes.size && bytes[i+2].toInt() == 0 && bytes[i+3].toInt() == 1) 4 else 0
+}
+
+private inline fun visitNals(bytes: ByteArray, emit: (Int, Int) -> Unit) {
+    var start = prefix(bytes, 0)
+    if (start == 0) {
+        if (bytes.isNotEmpty() && bytes.u8(0) and 31 in 1..23) {
+            emit(0, bytes.size)
+            return
         }
+        val buffer = ByteBuffer.wrap(bytes)
+        while (buffer.hasRemaining()) {
+            require(buffer.remaining() >= 4)
+            val length = buffer.int
+            require(length in 1..buffer.remaining())
+            emit(buffer.position(), length)
+            buffer.position(buffer.position() + length)
+        }
+        return
     }
-    val result = mutableListOf<ByteArray>()
-    var start = prefix(0)
     var i = start
     while (i < bytes.size) {
-        val length = prefix(i)
+        val length = prefix(bytes, i)
         if (length > 0) {
-            if (i > start) result.add(bytes.copyOfRange(start, i))
+            if (i > start) emit(start, i - start)
             start = i + length
             i = start
         } else i++
     }
-    if (start < bytes.size) result.add(bytes.copyOfRange(start, bytes.size))
-    return result
+    if (start < bytes.size) emit(start, bytes.size - start)
+}
+
+/** Owned by one RTMP writer. Consume only size() bytes before the next encode. */
+internal class MediaPayload : ByteArrayOutputStream(16384) {
+    val storage: ByteArray get() = buf
+    private val writer = DataOutputStream(this)
+
+    fun encode(packet: Packet) {
+        reset()
+        if (!packet.video) {
+            write(0xaf)
+            write(1)
+            write(packet.bytes, 0, packet.bytes.size)
+            return
+        }
+        write(if (packet.key) 0x17 else 0x27)
+        writer.writeInt(0x01000000) // AVC NAL units, zero composition offset
+        visitNals(packet.bytes) { offset, size ->
+            if (packet.bytes.u8(offset) and 31 !in 7..9) {
+                writer.writeInt(size)
+                write(packet.bytes, offset, size)
+            }
+        }
+    }
 }
 
 private fun binary(block: DataOutputStream.() -> Unit): ByteArray {
@@ -158,7 +189,8 @@ private fun DataOutputStream.u24(number: Int) {
 private class LabConnection(private val config: LabConfig, private val stats: Stats) : Closeable {
     class SessionChanged : Exception()
     private external fun tcpInfo(fd: Int, values: LongArray): Boolean
-    private val counters = runCatching { System.loadLibrary("g1_present"); LongArray(7) }.getOrNull()
+    private val payload = MediaPayload()
+    private val counters = if (!BuildConfig.DEBUG) null else runCatching { System.loadLibrary("g1_present"); LongArray(7) }.getOrNull()
     private val socket = Socket()
     private val plan = config.relay
     private val closed = AtomicBoolean()
@@ -184,7 +216,7 @@ private class LabConnection(private val config: LabConfig, private val stats: St
         val available = runCatching {
             ParcelFileDescriptor.fromSocket(socket).use { tcpInfo(it.fd, values) }
         }.getOrDefault(false)
-        if (available) stats.event("k,$slot,$connection,${values.joinToString(",")}")
+        if (available) stats.trace { "k,$slot,$connection,${values.joinToString(",")}" }
     }
 
     fun open() {
@@ -292,20 +324,8 @@ private class LabConnection(private val config: LabConfig, private val stats: St
     fun sample(packet: Packet, stamp: Int) {
         require(stamp >= 0 && !closed.get())
         if (plan != null) check(System.nanoTime() - lastReceiptNs < 8_000_000_000L)
-        if (packet.video) {
-            val frame = binary {
-                writeByte(if (packet.key) 0x17 else 0x27)
-                write(byteArrayOf(1, 0, 0, 0))
-                for (nal in nalUnits(packet.bytes)) {
-                    if (nal.u8(0) and 31 in 7..9) continue
-                    writeInt(nal.size)
-                    write(nal)
-                }
-            }
-            message(9, 1, stamp, frame)
-        } else {
-            message(8, 1, stamp, byteArrayOf(-81, 1) + packet.bytes)
-        }
+        payload.encode(packet)
+        message(if (packet.video) 9 else 8, 1, stamp, payload.storage, payload.size())
         // The isolated server sends only byte acknowledgements after publish.
         while (plan == null && input.available() >= 16) {
             val ack = ByteArray(16)
@@ -314,20 +334,20 @@ private class LabConnection(private val config: LabConfig, private val stats: St
         }
     }
 
-    private fun message(kind: Int, stream: Int, time: Int, bytes: ByteArray) {
+    private fun message(kind: Int, stream: Int, time: Int, bytes: ByteArray, size: Int = bytes.size) {
         val channel = when (kind) {
             9 -> 6
             8 -> 4
             1 -> 2
             else -> 3
         }
-        output.writeChunks(channel, kind, stream, time, bytes, chunk)
+        output.writeChunks(channel, kind, stream, time, bytes, chunk, size)
         // Interleaved audio is immediately followed by its video frame.
         if (plan == null || kind != 8) output.flush()
         if (plan != null) {
-            val continuations = (bytes.size - 1) / chunk
+            val continuations = (size - 1) / chunk
             val extended = if (time >= 0xffffff) 4 * (continuations + 1) else 0
-            acknowledgements.wrote(bytes.size + 12 + continuations + extended, System.nanoTime())
+            acknowledgements.wrote(size + 12 + continuations + extended, System.nanoTime())
         }
     }
 
@@ -341,18 +361,18 @@ private class LabConnection(private val config: LabConfig, private val stats: St
 
 /** RTMP requires an extended time on every continuation at 04:39:37.215. */
 internal fun DataOutputStream.writeChunks(channel: Int, kind: Int, stream: Int, time: Int,
-                                          bytes: ByteArray, chunk: Int) {
-    require(time >= 0 && bytes.size in 1..0xffffff && chunk in 64..65536)
+                                          bytes: ByteArray, chunk: Int, size: Int = bytes.size) {
+    require(time >= 0 && size in 1..minOf(0xffffff, bytes.size) && chunk in 64..65536)
     writeByte(channel)
     u24(minOf(time, 0xffffff))
-    u24(bytes.size)
+    u24(size)
     writeByte(kind)
     writeInt(Integer.reverseBytes(stream))
     var offset = 0
-    while (offset < bytes.size) {
+    while (offset < size) {
         if (offset > 0) writeByte(192 or channel)
         if (time >= 0xffffff) writeInt(time)
-        val length = minOf(chunk, bytes.size - offset)
+        val length = minOf(chunk, size - offset)
         write(bytes, offset, length)
         offset += length
     }
@@ -528,8 +548,8 @@ internal class Publisher(
                         // Include failed calls. A socket write can block through a reset.
                         val after = System.nanoTime()
                         val slot = (packet.ptsUs * FPS + 500_000L) / 1_000_000L
-                        if (after - before >= 50_000_000L || slot % 30 == 0L) {
-                            stats.event("n,$slot,$before,$after")
+                        if (BuildConfig.DEBUG && (after - before >= 50_000_000L || slot % 30 == 0L)) {
+                            stats.trace { "n,$slot,$before,$after" }
                             link.observeSend(stats, number, slot)
                         }
                     }

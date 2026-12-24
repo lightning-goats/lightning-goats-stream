@@ -137,7 +137,7 @@ internal class Preview(
         val now = System.nanoTime()
         val elapsed = now - startNs
         if (elapsed >= 8_000_000 || slot % 30 == 0L) {
-            stats.event("q,$slot,$number,$elapsed")
+            stats.trace { "q,$slot,$number,$elapsed" }
         }
         return now
     }
@@ -230,7 +230,7 @@ internal class Preview(
                     if (eglSwapBuffers(display, window)) {
                         val after = System.nanoTime()
                         stats.increment("swaps")
-                        stats.event("p,${frame.slot},$before,$after")
+                        stats.trace { "p,${frame.slot},$before,$after" }
                         presentation.record(frame.slot, frameId)
                         stage(frame.slot, 5, after)
                     } else {

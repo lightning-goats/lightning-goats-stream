@@ -5,6 +5,7 @@ plugins {
 android {
     namespace = "org.lightninggoats.shield"
     compileSdk = 35
+    buildFeatures { buildConfig = true }
     ndkVersion = "27.2.12479018"
     externalNativeBuild {
         ndkBuild { path = file("src/main/jni/Android.mk") }
@@ -13,7 +14,7 @@ android {
         applicationId = "org.lightninggoats.shield.poc"
         minSdk = 29
         targetSdk = 35
-        versionCode = 18
+        versionCode = 19
         versionName = "1.1-studio"
         ndk { abiFilters += "arm64-v8a" }
     }

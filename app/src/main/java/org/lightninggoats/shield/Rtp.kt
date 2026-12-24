@@ -189,7 +189,7 @@ internal class RtpReader(
                 if (lastPts >= 0 && (pts - lastPts > 2_000_000 || pts < lastPts - 500_000)) error("Timestamp reset")
                 lastPts = pts
                 stats.increment("source")
-                stats.event("i,$pts,${if (key) 1 else 0},${System.nanoTime()}")
+                stats.trace { "i,$pts,${if (key) 1 else 0},${System.nanoTime()}" }
                 deliver(AccessUnit(pts, frame.toByteArray(), key))
             }
             frame.reset()
@@ -244,7 +244,7 @@ internal class RtpReader(
                 stats.increment("adtsUnits")
             }
             val stamp = (pts + i * 1024_000_000L / track.rate).coerceAtLeast(0)
-            stats.event("a,$stamp,${pos + size - raw},${System.nanoTime()}")
+            stats.trace { "a,$stamp,${pos + size - raw},${System.nanoTime()}" }
             deliver(AccessUnit(stamp, data.copyOfRange(raw, pos + size)))
             pos += size
         }

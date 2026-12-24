@@ -14,6 +14,7 @@ internal class Presentation(private val stats: Stats) {
     private var head = 0
 
     fun attach() {
+        if (!BuildConfig.DEBUG) return
         mask = runCatching {
             System.loadLibrary("g1_present")
             enable()
@@ -48,7 +49,7 @@ internal class Presentation(private val stats: Stats) {
             if (read(ids[head], mask, times)) {
                 // -2 is pending. Try again on a subsequent swap, never spin.
                 if (keep > 0 && count < ids.size && (times[0] == -2L || times[1] == -2L)) return
-                stats.event("t,${slots[head]},${times[0]},${times[1]}")
+                stats.trace { "t,${slots[head]},${times[0]},${times[1]}" }
             } else stats.increment("timestampUnavailable")
             head = (head + 1) % ids.size
             count--

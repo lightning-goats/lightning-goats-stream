@@ -122,7 +122,7 @@ internal class VideoDecoder(
                 waitFor(target, active)
                 if (System.nanoTime() > target + 20_000_000L) stats.increment("lateDecode")
                 codec.releaseOutputBuffer(index, active.get())
-                stats.event("d,${info.presentationTimeUs},$available,${System.nanoTime()}")
+                stats.trace { "d,${info.presentationTimeUs},$available,${System.nanoTime()}" }
                 stats.increment("decodedFrames")
             }
         }
@@ -229,7 +229,7 @@ internal class VideoEncoder(
                         codec.releaseOutputBuffer(index, false)
                     }
                     if (sample != null) {
-                        stats.event("e,${sample.ptsUs},${System.nanoTime()},${sample.bytes.size}")
+                        stats.trace { "e,${sample.ptsUs},${System.nanoTime()},${sample.bytes.size}" }
                         stats.increment("encodedFrames")
                         publisher?.offer(sample)
                         adjust(System.nanoTime())

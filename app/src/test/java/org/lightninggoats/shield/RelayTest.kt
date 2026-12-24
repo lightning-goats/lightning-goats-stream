@@ -245,6 +245,45 @@ class RelayTest {
         }
     }
 
+    @Test fun traceStringsAreOnlyBuiltForLabDiagnostics() {
+        var calls = 0
+        Stats().trace { calls++; "trace" }
+        assertEquals(if (BuildConfig.DEBUG) 1 else 0, calls)
+    }
+
+    @Test fun reusedMediaStorageSendsOnlyCurrentFrameAcrossChunkBoundaries() {
+        val payload = MediaPayload()
+        val big = ByteArray(300000) { 0x65 }
+        val small = byteArrayOf(0x41, 0, 0, 3, 1)
+        val prefix = byteArrayOf(0, 0, 0, 1)
+        val idr = prefix + byteArrayOf(0x67, 1) + prefix + byteArrayOf(0x68, 1) +
+            prefix + byteArrayOf(9, 1) + prefix + big + byteArrayOf(0, 0, 1) + small
+        fun length(bytes: ByteArray) = ByteBuffer.allocate(4).putInt(bytes.size).array() + bytes
+        fun checkWire(packet: Packet, expected: ByteArray) {
+            payload.encode(packet)
+            fun wire(bytes: ByteArray, count: Int): ByteArray {
+                val out = ByteArrayOutputStream()
+                DataOutputStream(out).writeChunks(if (packet.video) 6 else 4,
+                    if (packet.video) 9 else 8, 1, 43_200_000, bytes, 4096, count)
+                return out.toByteArray()
+            }
+            assertArrayEquals(wire(expected, expected.size), wire(payload.storage, payload.size()))
+        }
+        checkWire(Packet(true, idr, 0, true), byteArrayOf(0x17, 1, 0, 0, 0) + length(big) + length(small))
+        val storage = payload.storage
+        checkWire(Packet(false, small, 0, false), byteArrayOf(-81, 1) + small)
+        for (input in listOf(small, length(small), prefix + small)) {
+            checkWire(Packet(true, input, 0, false), byteArrayOf(0x27, 1, 0, 0, 0) + length(small))
+        }
+        assertSame(storage, payload.storage)
+        assertThrows(IllegalArgumentException::class.java) {
+            payload.encode(Packet(true, byteArrayOf(0, 0, 0, 5, 1), 0, false))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            DataOutputStream(ByteArrayOutputStream()).writeChunks(6, 9, 1, 0, small, 4096, small.size + 1)
+        }
+    }
+
     @Test fun extendedTimestampsAreRepeatedOnEachContinuationForLongRuns() {
         for (stamp in listOf(0, 0xfffffe, 0xffffff, 0x1000000, 43_200_000, 64_800_000)) {
             val data = ByteArray(9000) { it.toByte() }

@@ -125,6 +125,46 @@ class AdaptiveRateTest {
         assertEquals(4000, rate.sample(120000, 0))
     }
 
+    @Test fun pacedVideoRecoversThroughLargeFramesAndBacksOffOnLateReceipts() {
+        // Simulate a 30 Hz encoder and a separate paced sender. A frame leaves
+        // the local queue when the sender starts it, before the write completes.
+        val data = ByteArray(500000)
+        for (ceiling in listOf(4000, 5000)) {
+            val rate = AdaptiveRate(ceiling)
+            rate.sample(0, 1300)
+            assertEquals(3000, rate.sample(1500, 1300))
+            var now = 0L
+            val sink = object : java.io.OutputStream() {
+                override fun write(b: Int) = Unit
+                override fun write(b: ByteArray, off: Int, len: Int) = Unit
+            }
+            val pacer = RelayPacer(sink, (ceiling + 200) * 115 / 100, { now }, { now += it })
+            val waiting = ArrayDeque<Pair<Long, Long>>()
+            val changes = mutableListOf<Int>()
+            repeat(210 * FPS) { slot ->
+                val arrived = slot * 1_000_000_000L / FPS
+                while (waiting.isNotEmpty() && waiting.first().second <= arrived) waiting.removeFirst()
+                val age = (arrived - (waiting.firstOrNull()?.first ?: arrived)) / 1_000_000L
+                val ack = if (slot / FPS == 205) 900L else 0L
+                val size = when (slot % 60) {
+                    0 -> 290000
+                    26 -> 110000
+                    else -> 6000
+                } * rate.target / 3000 + 600
+                rate.update(1600 + arrived / 1_000_000L, Pressure(session, maxOf(age, ack), 0, ack)) {
+                    changes.add(it)
+                }
+                now = maxOf(now, arrived)
+                waiting.addLast(arrived to now)
+                pacer.beginFrame(now - arrived <= 200_000_000L && ack <= 200)
+                pacer.write(data, 0, size)
+                pacer.endFrame()
+            }
+            val expected = if (ceiling == 4000) listOf(3500, 4000, 3500) else listOf(3500, 4000, 5000, 4000)
+            assertEquals(expected, changes)
+        }
+    }
+
     @Test fun rejectedChangeDoesNotRetryOrClaimSuccess() {
         val rate = AdaptiveRate(4000)
         var attempts = 0

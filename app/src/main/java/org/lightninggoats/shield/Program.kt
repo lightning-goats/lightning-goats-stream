@@ -220,9 +220,9 @@ internal class Program(
                 val slot = maxOf(lastSlot + 1, timeline.slot(start - epoch))
                 if (lastSlot >= 0 && slot > lastSlot + 1) stats.increment("missed", slot - lastSlot - 1)
                 lastSlot = slot
-                if (start - wake > 16_000_000L) stats.event("l,$slot,$wake,$start")
+                if (start - wake > 16_000_000L) stats.trace { "l,$slot,$wake,$start" }
                 if (count > 0 && (start - wake > 8_000_000L || slot % 30 == 0L)) {
-                    stats.event("g,$slot,${acquired - wake},${transformed - acquired},${start - transformed}")
+                    stats.trace { "g,$slot,${acquired - wake},${transformed - acquired},${start - transformed}" }
                 }
                 if (!receiving || start - lastImage > 500_000_000L) {
                     stats.increment("staleSlots")
@@ -244,7 +244,7 @@ internal class Program(
                 }
                 tv.submit(frame, slot)
                 stats.increment("rendered")
-                stats.event("r,$slot,$stamp,$wake,${System.nanoTime()}")
+                stats.trace { "r,$slot,$stamp,$wake,${System.nanoTime()}" }
                 if (slot % 150 == 0L) {
                     stats.put("originNs", epoch)
                     check(glGetError() == GL_NO_ERROR)

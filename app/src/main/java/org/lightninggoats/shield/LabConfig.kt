@@ -190,7 +190,12 @@ internal class Stats {
             "    •    Playback and Nostr status unknown"
     }
 
-    @Synchronized fun event(message: String) {
+    // The detailed trace is consumed only by the debug control socket.
+    inline fun trace(message: () -> String) {
+        if (BuildConfig.DEBUG) event(message())
+    }
+
+    @Synchronized private fun event(message: String) {
         if (log.size >= 1500) {
             log.removeFirst()
             increment("telemetryLost")
