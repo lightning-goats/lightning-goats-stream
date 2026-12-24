@@ -30,16 +30,18 @@ adb -s "$ANDROID_SERIAL" shell am start -W -n org.lightninggoats.shield.poc/org.
 
 The lab build uses the local Android debug key. Preserve it outside the checkout. The private station uses that same signing identity for in-place updates. This keeps the application ID and data intact. Keep these APKs private. A public distribution would need a separate signing plan.
 
-To stage a non-debuggable update, use the previously installed, verified APK as the certificate reference. For the v16 to v17 update run
+To stage a non-debuggable update, use the previously installed, verified APK as the certificate reference. For the v22 to v24 update the reference was the verified v22 release. To reproduce the build, run
 
 ```sh
 export JAVA_HOME="$PWD/.private/tools/jdk-17.0.21.1+2"
-tools/stage-private-release app/build/outputs/apk/debug/app-debug.apk
+tools/stage-private-release app/build/distributions/lightning-goats-stream-v22-private-release.apk
 ```
 
 The script runs offline release assembly, unit tests and lint. It signs locally using the existing standard SDK debug keystore, verifies the signing certificate, API 30 signature, alignment, application ID and debug flag, and writes the APK and checksum under `app/build/distributions`. It never installs or publishes. Preserve the verified reference before cleaning build outputs. For future builds pass the last installed private APK.
 
 Only update off air with explicit deployment approval. Use an in-place `adb install -r` on the selected Shield. Never uninstall for a signature mismatch. Check pairing, saved camera, HOME route and preview before starting another broadcast. The release disables the lab control socket, including enrollment and synthetic exercises. If re-enrollment is needed, plan a same-key maintenance build with an equal or higher version code. Avoid the debug installer on a production Shield.
+
+For a coordinated short interruption, preload the verified APK with Android’s package installer using a package-bound replacement session. Keep the session uncommitted while live. Match the device, installed APK hash and session record again before switching. With the operator at the TV, wait for **Pause streaming** and confirm the foreground Activity reports paused and no longer streaming. Commit the session and launch the Activity together. Verify the installed base APK hash, saved camera and pairing. The operator can select **Go live… → Start broadcast** directly from standby. Provider continuity is not guaranteed.
 
 For read-only counters with the Activity open, run
 

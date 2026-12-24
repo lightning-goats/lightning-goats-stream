@@ -289,6 +289,50 @@ class RelayTest {
         }
     }
 
+    @Test fun diagnosticsUseLiveCountersAndPreserveOperatorLabels() {
+        val stats = Stats()
+        stats.put("startedNs", System.nanoTime() + 1_000_000_000L)
+        stats.put("adaptive", true)
+        stats.put("targetVideoKbps", 4000)
+        for (name in listOf("source", "rendered", "swaps")) stats.increment(name, 30)
+        stats.increment("overlayLatches", 29)
+        stats.increment("overlayRepeats")
+        stats.increment("sentVideoBytes", 500000)
+        assertEquals("Session  1 s    •    FPS    Camera 30.0    Program 30.0    HTML 29.0    TV 30.0\n" +
+            "Missed 0    Repeated 0    HTML repeats 1    Video 4000 kb/s   •   Target 4000 kb/s",
+            stats.diagnostics())
+        stats.put("rateRejected", true)
+        assertTrue(stats.diagnostics().endsWith("Auto unavailable"))
+    }
+
+    @Test fun countersStayConsistentAcrossSnapshotsAndConcurrentWriters() {
+        val stats = Stats()
+        stats.put("sentVideoBytes", 4_000_000_000L)
+        stats.increment("sentVideoBytes", 1000)
+        stats.increment("rendered")
+        val first = stats.snapshot()
+        val workers = List(4) {
+            kotlin.concurrent.thread {
+                repeat(1000) {
+                    stats.increment("rendered")
+                    stats.increment("sentVideoBytes", 2500)
+                }
+            }
+        }
+        workers.forEach { it.join() }
+        assertEquals(1L, first.getLong("rendered"))
+        assertEquals(4_000_001_000L, first.getLong("sentVideoBytes"))
+        assertEquals(4001L, stats.snapshot().getLong("rendered"))
+        assertTrue(stats.mediaCounters().contains("sentVideoBytes=4010001000 "))
+        assertTrue(stats.label().contains("Program 4001 "))
+        stats.put("rendered", 3)
+        stats.increment("rendered")
+        stats.maximum("rendered", 2)
+        assertEquals(4L, stats.snapshot().getLong("rendered"))
+        stats.maximum("rendered", 5)
+        assertEquals(5L, stats.snapshot().getLong("rendered"))
+    }
+
     @Test fun traceStringsAreOnlyBuiltForLabDiagnostics() {
         var calls = 0
         Stats().trace { calls++; "trace" }

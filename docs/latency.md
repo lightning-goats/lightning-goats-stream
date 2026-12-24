@@ -91,3 +91,17 @@ A Fedora replay used the prior 1,914 encoded frame sizes and timestamps, scaled 
 Total bytes and timing checksums matched. A separate unit test compares the scheduled time of every byte at five pacing rates. These results measure calls into the output stream. Actual network packet counts, CPU usage and end-to-end delay need a hardware comparison.
 
 The read-only counters include ceilingKbps, recoveryMs and recoveryDelayMs. The recovery reset counters distinguish a missing sample interval, overdue LG1 acknowledgment, high queue age, sustained burst and exhausted delay budget. Each counts an interrupted recovery attempt once. Connection changes, overflows and successful rate changes also clear progress and are separate from those five counters.
+
+## Local optimization measurements after v23
+
+The H.264 Annex B parser now skips three candidate start positions when the third byte is neither zero nor one. A test compares 1,000 inputs containing mixed three- and four-byte prefixes and zero-heavy data against a bytewise reference. The relay pacer uses primitive nanosecond timestamps and callbacks. Media counters stay numeric until a snapshot is requested. TV diagnostics format a consistent sample after releasing the shared lock, and unchanged status labels skip view updates.
+
+A Fedora JVM microbenchmark compared the v23 classes with the local changes. Each run used 1,914 recorded frame sizes and timings scaled to 4 Mbps, seeded synthetic video bytes, a simulated output sink and 12 counter increments per frame. The medians below are from the final run of nine passes following five warm-up passes.
+
+| Operation | v23 time per pass | Local time per pass |
+| --- | ---: | ---: |
+| H.264 payload packing | 27.29 ms | 8.78 ms |
+| Relay pacing | 0.69 ms | 0.46 ms |
+| Counter increments | 0.62 ms | 0.51 ms |
+
+Both senders issued 12,537 writes with matching timing checksums. The pacing and counter loops together allocated about 2.4 MB per pass on v23 and under 1 KB in the local run, excluding startup, snapshots, the codec and TLS. These microbenchmarks do not measure Shield performance, TV presentation or viewer latency.

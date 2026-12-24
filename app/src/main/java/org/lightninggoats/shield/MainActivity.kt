@@ -258,9 +258,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun presentStatus() {
         if (program != null) {
-            sound.text = if (program?.muted?.get() == false) "Mute TV" else "Unmute TV"
-            status.text = if (ending) "Stopping…" else lastStats.label() +
+            val soundLabel = if (program?.muted?.get() == false) "Mute TV" else "Unmute TV"
+            val summary = if (ending) "Stopping…" else lastStats.label() +
                 if (broadcasting) "\n" + lastStats.routeLabel() else ""
+            if (!soundLabel.contentEquals(sound.text)) sound.text = soundLabel
+            if (!summary.contentEquals(status.text)) status.text = summary
         }
         if (settings.visibility == View.VISIBLE) {
             val pairing = if (relay.paired) relay.pathLabel else "On the laptop, run tools/shield-poc pair-relay"

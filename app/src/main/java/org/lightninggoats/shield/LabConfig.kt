@@ -130,17 +130,24 @@ internal class Timeline(val leadUs: Long = LAN_LEAD_US) {
 internal class Stats {
     private val data = JSONObject()
     private val log = ArrayDeque<String>()
+    private class Counter(var value: Long)
+    private val counters = mutableMapOf<String, Counter>()
+
+    private fun value(name: String) = counters[name]?.value ?: data.optLong(name)
 
     @Synchronized fun put(name: String, value: Any?) {
+        counters.remove(name)
         data.put(name, value ?: JSONObject.NULL)
     }
 
     @Synchronized fun increment(name: String, count: Long = 1) {
-        data.put(name, data.optLong(name) + count)
+        // Only box counter values when producing a diagnostic snapshot.
+        val counter = counters.getOrPut(name) { Counter(data.optLong(name)) }
+        counter.value += count
     }
 
     @Synchronized fun maximum(name: String, value: Int) {
-        if (value > data.optInt(name, -1)) data.put(name, value)
+        if (value > (counters[name]?.value ?: data.optLong(name, -1L))) put(name, value)
     }
 
     @Synchronized fun hasError() = data.has("error")
@@ -171,24 +178,43 @@ internal class Stats {
         "ceilingKbps", "targetVideoKbps", "rateChanges", "oldestMs", "ackOverdueMs", "publishOverflows",
         "publishRetries", "sentVideo", "sentVideoBytes", "sentAudio", "receipts", "swaps", "htmlFrames",
         "directRenderFrames", "rendered", "overlayLatches", "overlayRepeats"
-    ).joinToString(" ") { "$it=${data.optLong(it)}" } +
+    ).joinToString(" ") { "$it=${value(it)}" } +
         " recoveryMs=$recoveryMs recoveryDelayMs=$recoveryDelayMs " +
-        RecoveryReset.entries.joinToString(" ") { "${it.counter}=${data.optLong(it.counter)}" }
+        RecoveryReset.entries.joinToString(" ") { "${it.counter}=${value(it.counter)}" }
 
-    @Synchronized fun diagnostics(): String {
-        val elapsed = ((System.nanoTime() - data.optLong("startedNs")) / 1_000_000_000.0).coerceAtLeast(1.0)
-        fun fps(key: String) = String.format(java.util.Locale.ROOT, "%.1f", data.optLong(key) / elapsed)
-        val rate = (data.optLong("sentVideoBytes") * .008 / elapsed).toInt()
-        val averages = "Session  " + elapsed.toInt() + " s    •    FPS    Camera " + fps("source") +
-            "    Program " + fps("rendered") + "    HTML " + fps("overlayLatches") + "    TV " + fps("swaps")
-        val timing = "Missed " + data.optLong("missed") + "    Repeated " + data.optLong("repeats") +
-            "    HTML repeats " + data.optLong("overlayRepeats") + "    Video " + rate + " kb/s"
-        val target = when {
-            data.optBoolean("rateRejected") -> "   •   Auto unavailable"
-            data.optBoolean("adaptive") -> "   •   Target " + data.optInt("targetVideoKbps") + " kb/s"
-            else -> ""
+    fun diagnostics(): String {
+        // Capture a consistent sample, then format it off the media workers' lock.
+        val elapsed: Double
+        val camera: Long
+        val program: Long
+        val html: Long
+        val tv: Long
+        val sentBytes: Long
+        val missed: Long
+        val repeated: Long
+        val overlayRepeats: Long
+        val target: String
+        synchronized(this) {
+            elapsed = ((System.nanoTime() - data.optLong("startedNs")) / 1_000_000_000.0).coerceAtLeast(1.0)
+            camera = value("source")
+            program = value("rendered")
+            html = value("overlayLatches")
+            tv = value("swaps")
+            sentBytes = value("sentVideoBytes")
+            missed = value("missed")
+            repeated = value("repeats")
+            overlayRepeats = value("overlayRepeats")
+            target = when {
+                data.optBoolean("rateRejected") -> "   •   Auto unavailable"
+                data.optBoolean("adaptive") -> "   •   Target " + data.optInt("targetVideoKbps") + " kb/s"
+                else -> ""
+            }
         }
-        return averages + "\n" + timing + target
+        val averages = String.format(java.util.Locale.ROOT,
+            "Session  %d s    •    FPS    Camera %.1f    Program %.1f    HTML %.1f    TV %.1f",
+            elapsed.toInt(), camera / elapsed, program / elapsed, html / elapsed, tv / elapsed)
+        val rate = (sentBytes * .008 / elapsed).toInt()
+        return "$averages\nMissed $missed    Repeated $repeated    HTML repeats $overlayRepeats    Video $rate kb/s$target"
     }
 
     @Synchronized fun routeLabel(): String {
@@ -217,15 +243,18 @@ internal class Stats {
         log.addLast(message)
     }
 
+    @Synchronized internal fun snapshot(): JSONObject {
+        val result = JSONObject(data, data.keys().asSequence().toList().toTypedArray())
+        for ((key, counter) in counters) result.put(key, counter.value)
+        result.put("events", org.json.JSONArray(log.toList()))
+        log.clear()
+        return result
+    }
+
     fun sample(): JSONObject {
         // Values are immutable after insertion. Keep VM telemetry and serialization
         // outside the lock shared with the GL and codec workers.
-        val snapshot = synchronized(this) {
-            val result = JSONObject(data, data.keys().asSequence().toList().toTypedArray())
-            result.put("events", org.json.JSONArray(log.toList()))
-            log.clear()
-            result
-        }
+        val snapshot = snapshot()
         snapshot.put("cpuMs", android.os.Process.getElapsedCpuTime())
         snapshot.put("monoNs", System.nanoTime())
         snapshot.put("elapsedMs", SystemClock.elapsedRealtime())
@@ -253,8 +282,8 @@ internal class Stats {
             stopped -> "Stopped   •   "
             else -> ""
         }
-        return heading + "Input " + data.optLong("source") + "    Program " + data.optLong("rendered") +
-            "    Preview " + data.optLong("swaps") + "    Repeats " + data.optLong("repeats") +
-            "    Missed " + data.optLong("missed") + "    " + data.optString("publish", "Private preview")
+        return heading + "Input " + value("source") + "    Program " + value("rendered") +
+            "    Preview " + value("swaps") + "    Repeats " + value("repeats") +
+            "    Missed " + value("missed") + "    " + data.optString("publish", "Private preview")
     }
 }

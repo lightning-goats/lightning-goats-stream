@@ -290,6 +290,36 @@ class MediaTest {
         }
     }
 
+    @Test fun fastAnnexBScanMatchesBytewiseScanAcrossBoundaries() {
+        val random = kotlin.random.Random(823)
+        val short = byteArrayOf(0, 0, 1)
+        repeat(1000) {
+            val bytes = (if (it % 2 == 0) START_CODE else short) +
+                ByteArray(random.nextInt(0, 256)) {
+                    when (random.nextInt(6)) {
+                        0, 1 -> 0
+                        2 -> 1
+                        else -> random.nextInt(2, 256).toByte()
+                    }
+                }
+            val expected = mutableListOf<List<Byte>>()
+            var start = 0
+            var index = 0
+            while (index < bytes.size) {
+                val prefix = listOf(START_CODE, short).firstOrNull { marker ->
+                    index + marker.size <= bytes.size && marker.indices.all { bytes[index + it] == marker[it] }
+                }
+                if (prefix == null) index++ else {
+                    if (index > start) expected.add(bytes.copyOfRange(start, index).toList())
+                    index += prefix.size
+                    start = index
+                }
+            }
+            if (start < bytes.size) expected.add(bytes.copyOfRange(start, bytes.size).toList())
+            assertEquals(expected, nalUnits(bytes).map { it.toList() })
+        }
+    }
+
     @Test fun annexBAndLengthPrefixedAvcRetainNalBoundaries() {
         val annexB = START_CODE + byteArrayOf(0x67, 1, 0, 0, 3, 1, 0, 0, 1, 0x68, 2)
         val length = byteArrayOf(0, 0, 0, 6, 0x67, 1, 0, 0, 3, 1, 0, 0, 0, 2, 0x68, 2)

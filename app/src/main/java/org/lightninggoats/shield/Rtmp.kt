@@ -15,36 +15,43 @@ import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.function.LongConsumer
+import java.util.function.LongSupplier
 
 /** Smooth keyframe bursts before TLS. Earn bounded credit only between healthy media frames. */
 internal class RelayPacer(
     private val sink: OutputStream, private val kbps: Int,
-    private val clock: () -> Long = System::nanoTime,
-    private val sleep: (Long) -> Unit = { TimeUnit.NANOSECONDS.sleep(it) }
+    private val clock: LongSupplier = LongSupplier(System::nanoTime),
+    private val sleep: LongConsumer = LongConsumer { TimeUnit.NANOSECONDS.sleep(it) }
 ) : OutputStream() {
     private val chunkNs = 2360L * 8_000_000L / kbps
-    private var next: Long? = null
+    private var next = 0L
+    private var scheduled = false
     private val maxCreditNs = 32768L * 8_000_000L / kbps
     private var creditNs = 0L
-    private var idleSince: Long? = null
+    private var idleSince = 0L
+    private var canEarn = false
     private var healthyFrame = false
 
     // Only the relay media sender marks frame boundaries. Handshakes and
     // upload diagnostics retain strict spacing. Never cancel outstanding debt.
     fun beginFrame(healthy: Boolean) {
-        val now = clock()
+        val now = clock.asLong
         val end = idleSince
-        if (healthy && end != null && now - end in 0L..100_000_000L) {
-            val unused = (now - maxOf(end, next ?: end)).coerceAtLeast(0L)
+        if (healthy && canEarn && now - end in 0L..100_000_000L) {
+            val unused = (now - maxOf(end, if (scheduled) next else end)).coerceAtLeast(0L)
             if (unused > 0L) next = now // This idle time is already counted in credit.
             creditNs = minOf(maxCreditNs, creditNs + unused)
         } else creditNs = 0L
-        idleSince = null
+        canEarn = false
         healthyFrame = healthy
     }
 
     fun endFrame() {
-        if (healthyFrame) idleSince = clock()
+        if (healthyFrame) {
+            idleSince = clock.asLong
+            canEarn = true
+        }
         healthyFrame = false
     }
 
@@ -70,15 +77,16 @@ internal class RelayPacer(
                     duration += if (extra == 2360) chunkNs else extra * 8_000_000L / kbps
                 }
             }
-            val delay = next?.minus(clock()) ?: 0L
-            if (delay > 0) sleep(delay)
-            val now = clock()
+            val delay = if (scheduled) next - clock.asLong else 0L
+            if (delay > 0) sleep.accept(delay)
+            val now = clock.asLong
             // Allow one millisecond of scheduler jitter without accumulating drift.
             val used = minOf(creditNs, duration)
             creditNs -= used
-            next = ((next ?: now).takeIf { now - it <= 1_000_000L } ?: now) + duration - used
+            next = (if (scheduled && now - next <= 1_000_000L) next else now) + duration - used
+            scheduled = true
             sink.write(data, off + sent, count)
-            if (clock() - now >= 10_000_000L) stalled()
+            if (clock.asLong - now >= 10_000_000L) stalled()
             sent += count
         }
     }
@@ -116,7 +124,13 @@ private inline fun visitNals(bytes: ByteArray, emit: (Int, Int) -> Unit) {
         return
     }
     var i = start
-    while (i < bytes.size) {
+    while (i + 2 < bytes.size) {
+        // A nonzero third byte rules out prefixes at i+1 and i+2.
+        // At i itself only 00 00 01 or 00 00 00 01 can start a NAL.
+        if (bytes[i + 2].toInt() != 0 && bytes[i + 2].toInt() != 1) {
+            i += 3
+            continue
+        }
         val length = prefix(bytes, i)
         if (length > 0) {
             if (i > start) emit(start, i - start)
