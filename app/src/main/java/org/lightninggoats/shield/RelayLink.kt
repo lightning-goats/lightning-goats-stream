@@ -27,7 +27,7 @@ private fun ByteArray.hex() = buildString {
 }
 private fun ByteArray.sha() = MessageDigest.getInstance("SHA-256").digest(this)
 
-/** Both HOME and direct WireGuard paths authenticate the pinned LG1 certificate. Only isolated diagnostics may connect to the ADB loopback. */
+/** Both HOME and Android VPN paths authenticate the pinned LG1 certificate. Only isolated diagnostics may connect to the ADB loopback. */
 internal class RelayIdentity private constructor(private val profile: JSONObject, val laboratory: Boolean,
                                                 private val bindTunnel: ((Socket) -> Unit)?) {
     constructor(profile: JSONObject, laboratory: Boolean) : this(profile, laboratory, null)

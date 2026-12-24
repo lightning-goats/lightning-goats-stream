@@ -49,7 +49,7 @@ internal class ProfileVault(root: File, private val purpose: String) {
     val exists get() = file.baseFile.exists()
 
     init {
-        require(purpose == "camera" || purpose == "relay" || purpose == "wireguard")
+        require(purpose == "camera" || purpose == "relay")
     }
 
     private fun keys() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

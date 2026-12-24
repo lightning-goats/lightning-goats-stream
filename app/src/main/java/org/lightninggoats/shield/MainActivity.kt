@@ -483,7 +483,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     settings.visibility = View.GONE
                     extra.visibility = View.GONE
                     relay.cancel()
-                    relay.closeRoute()
                     refreshProfile()
                     if (lastStats.hasError()) status.text = lastStats.label(stopped = true)
                     start.requestFocus()
@@ -605,7 +604,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 relay.uploadCheck(request.getBoolean("direct"), request.getInt("kbps"), request.getBoolean("paced"))
                 ok
             }
-            "directSetup" -> ok.put("publicKey", relay.provision(request.getJSONObject("profile")))
             "pairRelay" -> ok.put("ok", relay.pair(request, false))
             "pairTest" -> ok.put("ok", relay.pair(request, true))
             "testPreflight" -> ok.put("ok", relay.testPreflight())
@@ -693,12 +691,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return super.onKeyDown(keyCode, event)
     }
 
-    @Deprecated("Activity result for the system VPN permission dialog")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 3193 && resultCode == RESULT_OK) handler.post { relay.checkDirect() }
-    }
-
     override fun surfaceCreated(holder: SurfaceHolder) { if (attached) program?.attach(holder.surface) }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (attached) program?.attach(holder.surface)
@@ -732,7 +724,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         releaseWifiHint()
         end()
         handler.removeCallbacks(tick)
-        relay.closeRoute()
         control?.close()
         super.onDestroy()
     }

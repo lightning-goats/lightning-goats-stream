@@ -2,7 +2,6 @@ package org.lightninggoats.shield
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
 import android.view.WindowManager
@@ -52,7 +51,7 @@ internal class RelayPanel(
     }
 
     private val tunnel = DirectRoute(tv.applicationContext)
-    val hasDirect get() = paired && tunnel.configured
+    val hasDirect get() = paired
     val direct get() = prefs.getBoolean("direct", false)
     val pathLabel get() = if (direct) "Direct LG1" else "Via HOME"
 
@@ -66,24 +65,15 @@ internal class RelayPanel(
         return if (direct) RelayGrant(tunnel.connect(grant.identity), grant.token) else grant
     }
 
-    fun provision(fields: JSONObject): String {
-        check(idle() && paired && !busy && !direct && testGrant == null && testPlan == null)
-        return tunnel.provision(fields, stored().identity).also { refresh(null) }
-    }
-
     fun chooseRoute() {
         if (!idle() || busy || !hasDirect) return
         if (direct) {
             if (prefs.edit().putBoolean("direct", false).commit()) {
-                tunnel.close()
                 refresh("Via HOME   •   Off air")
             }
             return
         }
-        val permission = VpnService.prepare(tv)
-        if (permission != null) {
-            tv.startActivityForResult(permission, 3193)
-        } else checkDirect()
+        checkDirect()
     }
 
     fun checkDirect() {
@@ -91,7 +81,7 @@ internal class RelayPanel(
         busy = true
         result = "directCheck"
         val ticket = ++generation
-        refresh("Checking LG1 over WireGuard…")
+        refresh("Checking LG1 over Android VPN…")
         thread(name = "Studio-DirectCheck") {
             val passed = runCatching {
                 val grant = stored()
@@ -104,8 +94,7 @@ internal class RelayPanel(
                 if (passed && idle() && prefs.edit().putBoolean("direct", true).commit()) {
                     finish("directReady", "Direct LG1 verified   •   Off air")
                 } else {
-                    tunnel.close()
-                    finish("failed", "Direct check failed   •   Still via HOME")
+                    finish("failed", "Check the Android VPN   •   Still via HOME")
                 }
             }
         }
@@ -128,7 +117,6 @@ internal class RelayPanel(
                 grant.uploadCheck(kbps, paced) { upload = it }
                 "measured"
             }.getOrElse {
-                if (useDirect) tunnel.close()
                 "failed-" + it.javaClass.simpleName
             }
             handler.post {
@@ -137,11 +125,9 @@ internal class RelayPanel(
         }
     }
 
-    fun closeRoute() = tunnel.close()
 
     private fun resetRoute() {
         check(prefs.edit().remove("direct").commit())
-        tunnel.clear()
     }
 
     val paired get() = vault.exists
@@ -176,7 +162,6 @@ internal class RelayPanel(
     fun cancel() {
         testPlan = null
         testGrant = null
-        if (busy && result == "directCheck") tunnel.close()
         if (busy) finish("cancelled")
     }
 
@@ -309,7 +294,6 @@ internal class RelayPanel(
             handler.post {
                 if (ticket != generation) return@post
                 if (plan == null || !plan.current || plan.lab != lab || !lab && held || !canReview(lab)) {
-                    if (plan == null && !lab && direct) tunnel.close()
                     finish("failed", "Relay unavailable   •   $pathLabel   •   Stop preview to change route in Settings")
                     return@post
                 }

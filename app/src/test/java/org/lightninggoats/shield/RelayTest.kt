@@ -94,23 +94,10 @@ class RelayTest {
         assertEquals(original.server, direct.via)
         assertEquals(original.via, RelayIdentity(direct.json(), false).via)
         assertThrows(IllegalArgumentException::class.java) { RelayIdentity(profile(), true).direct {} }
-        val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
-        val fields = JSONObject().put("server", "10.0.0.4").put("client", "10.0.0.6")
-            .put("endpoint", "203.0.113.4").put("port", 51820).put("publicKey", publicKey)
-        val profile = DirectProfile(fields, original)
-        val config = profile.config(com.wireguard.crypto.KeyPair(), "org.test")
-        assertEquals(setOf("org.test"), config.`interface`.includedApplications)
-        assertTrue(config.`interface`.dnsServers.isEmpty())
-        assertEquals("10.0.0.6/32", config.`interface`.addresses.single().toString())
-        assertEquals("10.0.0.4/32", config.peers.single().allowedIps.single().toString())
-        for ((field, value) in listOf("client" to "10.0.0.2", "client" to "127.0.0.1",
-                "client" to "10.0.0.4", "server" to "10.0.0.5", "endpoint" to "localhost",
-                "endpoint" to "192.168.1.1", "allowed" to "0.0.0.0/0", "privateKey" to publicKey,
-                "port" to 0, "port" to "51820")) {
-            assertThrows(IllegalArgumentException::class.java) {
-                DirectProfile(JSONObject(fields.toString()).put(field, value), original)
-            }
-        }
+        assertTrue(mediaRoute(original.server, original.server, 32))
+        assertFalse(mediaRoute(original.server, original.server, 24))
+        assertFalse(mediaRoute(original.server, original.via, 32))
+        assertFalse(mediaRoute(original.server, java.net.InetAddress.getByName("0.0.0.0"), 0))
     }
 
     @Test fun confirmationRequiresFreshProductionGrantForThisCamera() {

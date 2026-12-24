@@ -7,8 +7,8 @@ import subprocess
 import time
 
 from device import Device, RunError
-from relay.security import store_private
-from station import PRIVATE, ssh, state
+from direct_peer import key
+from station import ssh, state
 
 PEER = Path(__file__).with_name("direct_peer.py")
 VERIFY = """
@@ -85,24 +85,14 @@ def compare():
             time.sleep(1)
 
 
-def provision(endpoint):
+def provision(endpoint, public_file):
     edge, home = state()
     if (not edge["fresh"] or edge["pending"] or edge["held"] or not edge["armed"] or edge["publisher"]
             or not home["fresh"] or home["live"] or not home["authoritative"]):
         raise RunError("Direct setup requires an idle station")
     profile = execute("check", endpoint)
-    device = Device()
-    device.verified_apk()
-    with device.commands() as control:
-        snapshot = control.call("status")
-        if (snapshot["running"] or snapshot["pairing"] or not snapshot["relaySaved"]
-                or snapshot["directSelected"] or not snapshot["foreground"]):
-            raise RunError("Open the paired, idle TV app before setup")
-        response = control.call("directSetup", profile=profile)
-    pair = dict(profile=profile, publicKey=response["publicKey"])
-    folder = PRIVATE/"direct"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    store_private(folder/"pair.json", pair)
+    public = key(public_file.read_text().strip())
+    pair = dict(profile=profile, publicKey=public)
     if execute("install", endpoint, pair) != {"installed": True}:
         raise RunError("Unexpected peer installation result")
     print("Peer installed. Load the direct-capable LG1 relay off air before using TV Settings.")
@@ -113,15 +103,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("status", "check", "install", "compare"), default="status", nargs="?")
     parser.add_argument("--endpoint", help="LG1 public hostname for first-time setup")
+    parser.add_argument("--public-key-file", type=Path, help="Standalone VPN client public key for first-time setup")
     args = parser.parse_args()
     if args.action in ("check", "install") and not args.endpoint:
         parser.error("Specify --endpoint for initial setup")
     if args.action == "compare":
         compare()
     elif args.action == "install":
-        provision(args.endpoint)
+        if not args.public_key_file:
+            parser.error("Specify --public-key-file for a new peer")
+        provision(args.endpoint, args.public_key_file)
     elif args.action == "status":
         print(execute("status", "-"))
     else:
-        execute("check", args.endpoint)
-        print("Peer prerequisites verified, no changes")
+        print(json.dumps(execute("check", args.endpoint)))
