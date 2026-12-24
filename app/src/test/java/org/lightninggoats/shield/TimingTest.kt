@@ -5,6 +5,82 @@ import org.junit.Test
 import kotlin.math.abs
 
 class TimingTest {
+    @Test fun onlyShieldProAvcRequestsRealTimeScheduling() {
+        val encoder = "OMX.Nvidia.h264.encoder"
+        val decoder = "OMX.Nvidia.h264.decode"
+        assertTrue(shieldAvc("mdarcy", encoder, true))
+        assertTrue(shieldAvc("mdarcy", decoder, false))
+        assertFalse(shieldAvc("mdarcy", decoder, true))
+        assertFalse(shieldAvc("mdarcy", "OMX.Nvidia.h265.decode", false))
+        assertFalse(shieldAvc("sif", encoder, true))
+        assertFalse(shieldAvc("mdarcy", "OMX.google.h264.decoder", false))
+    }
+
+    @Test fun schedulingRetriesOnlyAfterTheHintedAttemptFails() {
+        val attempts = mutableListOf<Boolean>()
+        fun start(hints: Boolean, accept: Boolean): String? {
+            attempts.clear()
+            return tryScheduling(hints) { realtime ->
+                attempts.add(realtime)
+                if (accept || !realtime) "started" else null
+            }
+        }
+        assertEquals("started", start(true, true))
+        assertEquals(listOf(true), attempts)
+        assertEquals("started", start(true, false))
+        assertEquals(listOf(true, false), attempts)
+        assertEquals("started", start(false, false))
+        assertEquals(listOf(false), attempts)
+        assertNull(tryScheduling<String>(true) { null })
+    }
+
+    @Test fun audioWaitStaysShortUntilBothCodecsDrain() {
+        val poll = AudioPoll()
+        assertEquals(20L, poll.waitMs)
+        poll.submitted(true)
+        poll.submitted(true)
+        poll.decoded()
+        repeat(3) { poll.submitted(false) }
+        repeat(3) { poll.encoded() }
+        assertEquals(5L, poll.waitMs)
+        poll.decoded()
+        assertEquals(20L, poll.waitMs)
+        // Extra output must never cancel a later submission.
+        poll.encoded()
+        poll.decoded()
+        poll.submitted(false)
+        assertEquals(5L, poll.waitMs)
+        poll.submitted(true)
+        poll.decoded()
+        assertEquals(5L, poll.waitMs)
+        poll.encoded()
+        assertEquals(20L, poll.waitMs)
+    }
+
+    @Test fun cameraAudioArrivalsInterruptIdleWaits() {
+        // 16 kHz camera, 1,024 samples per AU. Model one worker tick
+        // each for decoding and encoding, with three encoded blocks per AU.
+        val poll = AudioPoll()
+        var wakeups = 0
+        repeat(1000) {
+            var elapsed = 0L
+            poll.submitted(true)
+            while (elapsed + poll.waitMs < 64) {
+                elapsed += poll.waitMs
+                wakeups++
+                when (elapsed) {
+                    5L -> {
+                        poll.decoded()
+                        repeat(3) { poll.submitted(false) }
+                    }
+                    10L -> repeat(3) { poll.encoded() }
+                }
+            }
+            assertEquals(20L, poll.waitMs)
+        }
+        assertEquals(4000, wakeups)
+    }
+
     @Test fun clockCrossingsCostOneSlotInsteadOfAlternatingSkipsAndRepeats() {
         for (ppm in listOf(-47L, 47L, -150L, 150L)) {
             val schedule = VideoSchedule()

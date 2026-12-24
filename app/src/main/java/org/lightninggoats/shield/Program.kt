@@ -142,10 +142,11 @@ internal class Program(
             if (glGetError() == GL_NO_ERROR) stats.put("serverWaitLimitNs", serverWait[0])
             stage = "scene"
             val image = texture(GL_TEXTURE_EXTERNAL_OES, true)
+            val frameHandler = Handler(callbackThread.looper)
             val scene: Composition = config.overlay?.let {
-                val page = HtmlLayer(browserHost, it, stats, config.checkCodes)
+                val page = HtmlLayer(browserHost, it, stats, config.checkCodes, frameHandler)
                 overlay = page
-                HtmlScene(page)
+                HtmlScene(page, config.width * HEIGHT == config.height * WIDTH)
             } ?: Scene(config.fixture)
             stats.put("scene", if (overlay == null) "test" else "html")
             stats.put("broadcast", config.broadcast)
@@ -157,7 +158,7 @@ internal class Program(
             preview = tv
             sourceTexture = SurfaceTexture(image).apply {
                 setDefaultBufferSize(config.width, config.height)
-                setOnFrameAvailableListener({ callbacks.incrementAndGet() }, Handler(callbackThread.looper))
+                setOnFrameAvailableListener({ callbacks.incrementAndGet() }, frameHandler)
             }
             val output = Surface(sourceTexture)
             inputSurface = output

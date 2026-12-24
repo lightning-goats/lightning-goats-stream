@@ -39,7 +39,7 @@ internal class BrowserHost(context: Context) : FrameLayout(context) {
  * per-frame bitmaps, GPU readback or waiting for JavaScript. */
 internal class HtmlLayer(
     private val host: BrowserHost, private val origin: OverlayOrigin, private val stats: Stats,
-    private val checkCodes: Boolean
+    private val checkCodes: Boolean, frameHandler: Handler
 ) : Closeable {
     val textureId = texture(GL_TEXTURE_EXTERNAL_OES, false)
     val transform = FloatArray(16)
@@ -47,7 +47,9 @@ internal class HtmlLayer(
     private val arrived = AtomicBoolean()
     private val source = SurfaceTexture(textureId).apply {
         setDefaultBufferSize(WIDTH, HEIGHT)
-        setOnFrameAvailableListener({ arrived.set(true) }, main)
+        // Only signal readiness here. A busy WebView must not hold up the
+        // notification for a buffer already posted to the compositor.
+        setOnFrameAvailableListener({ arrived.set(true) }, frameHandler)
     }
     private val output = Surface(source)
     private var browser: WebView? = null

@@ -177,7 +177,10 @@ internal class Stats {
         "playoutLeadUs", "lateDecode", "repeats", "missed", "monitorDrops", "audioOverflow",
         "ceilingKbps", "targetVideoKbps", "rateChanges", "oldestMs", "ackOverdueMs", "publishOverflows",
         "publishRetries", "sentVideo", "sentVideoBytes", "sentAudio", "receipts", "swaps", "htmlFrames",
-        "directRenderFrames", "rendered", "overlayLatches", "overlayRepeats"
+        "directRenderFrames", "rendered", "overlayLatches", "overlayRepeats",
+        "realtimeEncoder", "realtimeDecoder", "realtimeFallbackEncoder", "realtimeFallbackDecoder",
+        "lowLatencyAdvertised", "decodePastTarget", "previewSwapOverFrame",
+        "previewReadyTimeout", "previewReadTimeout", "previewDropped", "overlayPaintMaxMs"
     ).joinToString(" ") { "$it=${value(it)}" } +
         " recoveryMs=$recoveryMs recoveryDelayMs=$recoveryDelayMs " +
         RecoveryReset.entries.joinToString(" ") { "${it.counter}=${value(it.counter)}" }

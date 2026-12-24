@@ -22,7 +22,16 @@ internal fun waitFor(deadlineNs: Long, running: AtomicBoolean) {
     }
 }
 
-private fun hardwareCodec(format: MediaFormat, output: Surface?, encode: Boolean, stats: Stats): MediaCodec {
+/** Only the verified Shield Pro AVC pair gets the real-time request. */
+internal fun shieldAvc(device: String, codec: String, encode: Boolean) =
+    device == "mdarcy" && codec == (if (encode) "OMX.Nvidia.h264.encoder" else "OMX.Nvidia.h264.decode")
+
+internal inline fun <T : Any> tryScheduling(hints: Boolean, attempt: (Boolean) -> T?): T? =
+    (if (hints) attempt(true) else null) ?: attempt(false)
+
+private class StartedVideo(val codec: MediaCodec, val input: Surface?)
+
+private fun hardwareCodec(format: MediaFormat, output: Surface?, encode: Boolean, stats: Stats): StartedVideo {
     val mime = format.getString(MediaFormat.KEY_MIME)!!
     val width = format.getInteger(MediaFormat.KEY_WIDTH)
     val height = format.getInteger(MediaFormat.KEY_HEIGHT)
@@ -30,16 +39,44 @@ private fun hardwareCodec(format: MediaFormat, output: Surface?, encode: Boolean
     stats.put("requested$name", Capabilities.format(format))
     val choices = Capabilities.hardware(mime, encode, width, height)
     for (candidate in choices) {
-        val codec = runCatching { MediaCodec.createByCodecName(candidate.name) }.getOrNull() ?: continue
-        try {
-            codec.configure(format, output, null, if (encode) MediaCodec.CONFIGURE_FLAG_ENCODE else 0)
-            stats.put("selected$name", Capabilities.flags(codec.codecInfo))
-            stats.increment("configured$name")
-            return codec
-        } catch (e: Exception) {
-            stats.put("configureError$name", candidate.name + "/" + (e as? MediaCodec.CodecException)?.diagnosticInfo)
-            codec.release()
+        if (!encode && android.os.Build.VERSION.SDK_INT >= 30) {
+            val advertised = runCatching {
+                candidate.getCapabilitiesForType(mime)
+                    .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+            }.getOrNull()
+            stats.put("lowLatencyAdvertised", when (advertised) {
+                true -> 1
+                false -> 0
+                null -> -1
+            })
         }
+        val hints = shieldAvc(android.os.Build.DEVICE, candidate.name, encode)
+        val started = tryScheduling(hints) { realtime ->
+            val request = if (realtime) MediaFormat(format).apply {
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                setInteger(MediaFormat.KEY_OPERATING_RATE, FPS)
+            } else format
+            val codec = runCatching { MediaCodec.createByCodecName(candidate.name) }.getOrNull()
+                ?: return@tryScheduling null
+            var input: Surface? = null
+            try {
+                codec.configure(request, output, null, if (encode) MediaCodec.CONFIGURE_FLAG_ENCODE else 0)
+                if (encode) input = codec.createInputSurface()
+                codec.start()
+                stats.put("requested$name", Capabilities.format(request))
+                stats.put("selected$name", Capabilities.flags(codec.codecInfo))
+                stats.put("realtime$name", if (realtime) 1 else 0)
+                stats.increment("configured$name")
+                StartedVideo(codec, input)
+            } catch (e: Exception) {
+                input?.release()
+                codec.release()
+                if (realtime) stats.increment("realtimeFallback$name")
+                else stats.put("configureError$name", candidate.name + "/" + (e as? MediaCodec.CodecException)?.diagnosticInfo)
+                null
+            }
+        }
+        if (started != null) return started
     }
     error("No hardware $name")
 }
@@ -63,9 +100,8 @@ internal class VideoDecoder(
         if (!config.fixture && android.os.Build.VERSION.SDK_INT >= 30) {
             format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
-        codec = hardwareCodec(format, output, false, stats)
+        codec = hardwareCodec(format, output, false, stats).codec
         try {
-            codec.start()
             feed.start()
             drain.start()
         } catch (error: Exception) {
@@ -126,6 +162,8 @@ internal class VideoDecoder(
                     continue
                 }
                 val target = timeline.originNs + timeline.stamp(slot) - 500_000_000L / FPS
+                // Distinguish late codec output from a late wake after a timely decode.
+                if (available > target) stats.increment("decodePastTarget")
                 waitFor(target, active)
                 if (System.nanoTime() > target + 20_000_000L) stats.increment("lateDecode")
                 codec.releaseOutputBuffer(index, active.get())
@@ -193,12 +231,13 @@ internal class VideoEncoder(
             setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
             setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
         }
-        codec = hardwareCodec(format, null, true, stats)
+        val started = hardwareCodec(format, null, true, stats)
+        codec = started.codec
+        input = checkNotNull(started.input)
         try {
-            input = codec.createInputSurface()
-            codec.start()
             worker.start()
         } catch (e: Exception) {
+            input.release()
             codec.release()
             throw e
         }

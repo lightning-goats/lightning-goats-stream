@@ -11,6 +11,22 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Only the audio worker updates these counts. One AAC access unit or
+ * 1,024-frame PCM block normally yields one media buffer. These are hints
+ * for idle polling only. Keep checking both codecs even if counts diverge. */
+internal class AudioPoll {
+    private var decoding = 0L
+    private var encoding = 0L
+    val waitMs get() = if (decoding == 0L && encoding == 0L) 20L else 5L
+
+    fun submitted(decode: Boolean) {
+        if (decode) decoding++ else encoding++
+    }
+
+    fun decoded() { if (decoding > 0) decoding-- }
+    fun encoded() { if (encoding > 0) encoding-- }
+}
+
 /** PCM is tapped before the optional local AudioTrack. Never request microphone access. */
 internal class Audio(
     private val track: InputTrack, private val publisher: Delivery?,
@@ -31,6 +47,7 @@ internal class Audio(
     private val decoded = MediaCodec.BufferInfo()
     private val encoded = MediaCodec.BufferInfo()
     private val buffers = EncodedBuffers(false)
+    private val poll = AudioPoll()
 
     fun start() { monitor.start(); worker.start() }
     fun input(unit: AccessUnit) {
@@ -50,7 +67,7 @@ internal class Audio(
                 stats.put("audioDecoder", decoder!!.name)
             }
             while (active.get()) {
-                val unit = queue.poll(5, TimeUnit.MILLISECONDS)
+                val unit = queue.poll(poll.waitMs, TimeUnit.MILLISECONDS)
                 if (unit != null) {
                     if (track.aac) {
                         submit(decoder!!, unit.bytes, unit.ptsUs, ::drainDecoder)
@@ -93,6 +110,7 @@ internal class Audio(
             }
             codec.getInputBuffer(index)!!.apply { clear(); put(data) }
             codec.queueInputBuffer(index, 0, data.size, ptsUs, 0)
+            poll.submitted(codec === decoder)
             return
         }
     }
@@ -115,6 +133,7 @@ internal class Audio(
                         val buffer = codec.getOutputBuffer(index)!!.order(ByteOrder.LITTLE_ENDIAN)
                         buffer.position(decoded.offset)
                         buffer.limit(decoded.offset + decoded.size)
+                        if (decoded.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) poll.decoded()
                         consume(buffer, decoded.presentationTimeUs)
                     }
                 } finally {
@@ -143,7 +162,10 @@ internal class Audio(
                 } finally {
                     codec.releaseOutputBuffer(index, false)
                 }
-                if (packet != null) publisher!!.offer(packet)
+                if (packet != null) {
+                    poll.encoded()
+                    publisher!!.offer(packet)
+                }
             } else return
         }
     }

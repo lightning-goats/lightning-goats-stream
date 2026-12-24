@@ -5,34 +5,47 @@ import android.opengl.GLES30.*
 
 /** Exactly two layers. Android Canvas producers supply premultiplied RGBA.
  * The operator panel and every laboratory primitive live outside this shader. */
-internal class HtmlScene(private val layer: HtmlLayer) : Composition {
+internal class HtmlScene(private val layer: HtmlLayer, fullFrame: Boolean) : Composition {
     // Both SurfaceTexture transforms and aspect correction are affine.
     // Evaluate them at four vertices, interpolating in high precision.
-    private val quad = Quad(vertex = """
+    // The camera aspect stays fixed for this scene. Omit two interpolated
+    // coordinates and the per-pixel bounds test for the normal 16:9 feed.
+    private val defines = if (fullFrame) "#define FULL_FRAME\n" else ""
+    private val quad = Quad(vertex = defines + """
         attribute vec2 position;
         attribute vec2 uv;
         uniform mat4 cameraMatrix;
         uniform mat4 pageMatrix;
         uniform vec2 scale;
+        #ifndef FULL_FRAME
         varying highp vec2 st;
+        #endif
         varying highp vec4 coords;
         void main() {
             gl_Position = vec4(position, 0., 1.);
+            #ifdef FULL_FRAME
+            vec2 st = uv;
+            #else
             st = (uv - .5) / scale + .5;
+            #endif
             coords.xy = (cameraMatrix * vec4(st, 0., 1.)).xy;
             coords.zw = (pageMatrix * vec4(uv, 0., 1.)).xy;
         }
-    """.trimIndent(), fragment = """
+    """.trimIndent(), fragment = defines + """
         #extension GL_OES_EGL_image_external : require
         precision highp float;
+        #ifndef FULL_FRAME
         varying highp vec2 st;
+        #endif
         varying highp vec4 coords;
         uniform samplerExternalOES image;
         uniform samplerExternalOES page;
         uniform bool ready;
         void main() {
             vec3 color = texture2D(image, coords.xy).rgb;
+            #ifndef FULL_FRAME
             if (min(st.x, st.y) < 0. || max(st.x, st.y) > 1.) color = vec3(0.);
+            #endif
             if (ready) {
                 vec4 ink = texture2D(page, coords.zw);
                 color = ink.rgb + (1. - ink.a) * color;
@@ -44,7 +57,10 @@ internal class HtmlScene(private val layer: HtmlLayer) : Composition {
     private val html = quad.uniform("pageMatrix")
     private val aspect = quad.uniform("scale")
     private val visible = quad.uniform("ready")
-    private val sampler = quad.uniform("page")
+    init {
+        glUseProgram(quad.program)
+        glUniform1i(quad.uniform("page"), 1)
+    }
 
     override fun draw(source: Int, matrix: FloatArray, slot: Long, ratio: Float) {
         val ready = layer.latch()
@@ -52,11 +68,10 @@ internal class HtmlScene(private val layer: HtmlLayer) : Composition {
         glUseProgram(quad.program)
         glUniformMatrix4fv(transform, 1, false, matrix, 0)
         glUniformMatrix4fv(html, 1, false, layer.transform, 0)
-        glUniform2f(aspect, minOf(1f, ratio), minOf(1f, 1f / ratio))
+        if (aspect >= 0) glUniform2f(aspect, minOf(1f, ratio), minOf(1f, 1f / ratio))
         glUniform1i(visible, if (ready) 1 else 0)
         glActiveTexture(GL_TEXTURE1)
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, if (ready) layer.textureId else source)
-        glUniform1i(sampler, 1)
         quad.draw(source, GL_TEXTURE_EXTERNAL_OES)
     }
 }

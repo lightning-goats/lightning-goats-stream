@@ -129,3 +129,29 @@ Two Fedora JVM runs replayed 1,914 simulated 5 Mbps video frames with interleave
 ## Private v25 on the Shield
 
 The signed in-place update included buffer reuse, the H.264 scan and RTMP batching. The 2.64 seconds from install commit request to launch request completion excludes the manual pause and restart. After restart, the installed APK hash matched. Over roughly 24 seconds the renderer, TV and HTML counters each advanced 735 frames. The sender advanced 728 video and 1,047 audio packets with zero publish retries and a 5 Mbps ceiling. Both providers reported live and HOME reported synchronized notes and goal. This checks operation after the switch. It does not measure viewer interruption or isolate performance gains on the Shield.
+
+## Local audio polling after v25
+
+The audio worker keeps its 5 ms queue timeout while awaiting decoder or encoder output. Once both submission counts are balanced it uses a 20 ms timeout. New input wakes the blocking queue immediately. Every wake still drains both codecs. The counts assume one media output per AAC unit or 1,024-frame encoder block. Codecs retaining priming frames can keep the worker on its original schedule. Extra output after the counts balance can wait for the next input or the 20 ms check.
+
+A Fedora JVM replay delivered 100 synthetic queue entries 64 ms apart with modeled 1.1 ms decode and 1.2 ms encode delays. Through the last arrival, timed wakes fell from 1,189 to 396. Both runs completed 99 modeled decodes and 297 encodes, with the last input pending. The 95th-percentile queue wake delay on arrival was 242 and 221 microseconds respectively. These figures measure the queue and simulated work only. Verify actual codec buffering, audio continuity and sync on the Shield before drawing conclusions about power or latency.
+
+## Shield Pro scheduling and composition candidate after v25
+
+The installed v25 baseline uses OMX.Nvidia.h264.decode and OMX.Nvidia.h264.encoder. Between two live observations the renderer advanced 8,179 frames with eight additional HTML repeats, no additional missed slots or late releases and zero publish retries. The target was 5 Mbps at both observations. The new code was not installed.
+
+Only the mdarcy Shield Pro with those matching AVC components requests priority 0 and an operating rate of 30 fps. A failure during configuration, input surface setup or startup releases the attempt and retries the original format on a fresh codec. The camera's existing low-latency request remains in place. The [Android scheduling keys](https://developer.android.com/reference/android/media/MediaFormat#KEY_PRIORITY) are hints. The realtimeEncoder and realtimeDecoder counters indicate successful startup with the hints. The realtimeFallback counters record rejected startup attempts. The lowLatencyAdvertised field reports the decoder capability, with -1 for a failed query on API 30 or later. None proves a latency reduction.
+
+The overlay frame-ready callback now shares the camera notification thread. WebView painting stays on the UI thread and texture acquisition stays on the GL thread. Matching 16:9 feeds omit the letterbox test and its two interpolated coordinates. A full-window TV blit skips the extra clear. Other aspect ratios retain their bars. The release build skips diagnostic stage timestamps while preserving presentation timing and both GPU fences.
+
+On Fedora llvmpipe the old and candidate GLES shaders produced identical 1920 × 1080 RGBA images on each corresponding path (direct and shared) for hidden and visible HTML, a transformed camera and both letterbox directions. An initial comparison across different paths showed 147 channels differing by one level in the transformed case. The same-path checks isolate the shader change. No Tegra speedup is established.
+
+At the next authorized switch compare deltas of decodePastTarget (output dequeued after the planned release), lateDecode, previewReadyTimeout, previewReadTimeout, previewSwapOverFrame, previewDropped, missed and overlayRepeats. Inspect scrolling, sound and the independent output. Keep 30 fps, Wi-Fi and the current HDMI mode for the first comparison. Test exact 60 Hz separately off air so a display mode change cannot confound the app comparison.
+
+## Private v26 on the Shield
+
+The installed APK matched the signed build. The package commit through the launch request took 1.98 seconds, excluding the manual pause and broadcast restart. Pairing, the saved camera and the 5 Mbps adaptive ceiling persisted. Both public destinations reported live. HOME reported synchronized announcements and goal. The NVIDIA encoder and decoder both started with the requested scheduling hints and no fallback. Android advertised low-latency decode. These observations establish configuration success only.
+
+The initial sample about six seconds into the session had five missed slots and 40 HTML repeats. During the following 30.1 seconds, 902 program frames included 891 fresh overlay latches and 11 repeats. The sender advanced 900 video and 1,292 audio packets. No more slots were missed during the interval. The target was 4 Mbps.
+
+A later 60.1-second sample at a 4 Mbps target delivered 1,800 video and 2,584 audio packets. Of 1,801 rendered frames, 1,800 used a fresh HTML latch. There were four late decoder releases, four repeated camera frames and one overlay repeat. No additional missed slots, preview drops, GPU wait timeouts, audio overflows or publish retries appeared. These samples cannot isolate the effect of scheduling or measure viewer latency.

@@ -48,7 +48,7 @@ internal object Capabilities {
         for (key in listOf("width", "height", "stride", "crop-left", "crop-right", "crop-top", "crop-bottom",
             "color-format", "frame-rate", "bitrate", "bitrate-mode", "i-frame-interval", "profile", "level",
             "channel-count", "sample-rate", "aac-profile", "color-standard", "color-range", "color-transfer",
-            "max-bframes", "low-latency", "latency")) {
+            "max-bframes", "low-latency", "latency", "priority", "operating-rate")) {
             if (format.containsKey(key)) runCatching { fields.put(key, format.getInteger(key)) }
         }
         return fields.put("mime", format.getString("mime"))

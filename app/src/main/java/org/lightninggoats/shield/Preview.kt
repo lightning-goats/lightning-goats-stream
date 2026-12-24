@@ -121,7 +121,7 @@ internal class Preview(
             stats.increment("previewDropped")
             free.add(it)
         }
-        frame.offeredNs = System.nanoTime()
+        if (BuildConfig.DEBUG) frame.offeredNs = System.nanoTime()
         latest.add(frame)
     }
 
@@ -134,6 +134,7 @@ internal class Preview(
     }
 
     private fun stage(slot: Long, number: Int, startNs: Long): Long {
+        if (!BuildConfig.DEBUG) return 0L
         val now = System.nanoTime()
         val elapsed = now - startNs
         if (elapsed >= 8_000_000 || slot % 30 == 0L) {
@@ -195,7 +196,8 @@ internal class Preview(
                     val ready = stage(frame.slot, 1, received)
                     val w = minOf(width[0], height[0] * 16 / 9)
                     val h = minOf(height[0], width[0] * 9 / 16)
-                    glClear(GL_COLOR_BUFFER_BIT)
+                    // A full-window opaque blit replaces every pixel. Clear only bars.
+                    if (w != width[0] || h != height[0]) glClear(GL_COLOR_BUFFER_BIT)
                     glViewport((width[0] - w) / 2, (height[0] - h) / 2, w, h)
                     reusable = false
                     blit!!.draw(frame.texture)
@@ -223,13 +225,14 @@ internal class Preview(
                         stats.increment("slowSwaps")
                         Thread.sleep(artificialDelay)
                     }
-                    val pending = System.nanoTime()
+                    val pending = if (BuildConfig.DEBUG) System.nanoTime() else 0L
                     val frameId = presentation.beforeSwap()
-                    val before = stage(frame.slot, 4, pending)
+                    val before = if (BuildConfig.DEBUG) stage(frame.slot, 4, pending) else System.nanoTime()
                     EGLExt.eglPresentationTimeANDROID(display, window, before)
                     if (eglSwapBuffers(display, window)) {
                         val after = System.nanoTime()
                         stats.increment("swaps")
+                        if (after - before > 1_000_000_000L / FPS) stats.increment("previewSwapOverFrame")
                         stats.trace { "p,${frame.slot},$before,$after" }
                         presentation.record(frame.slot, frameId)
                         stage(frame.slot, 5, after)
