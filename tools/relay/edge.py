@@ -3,6 +3,7 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
@@ -13,6 +14,22 @@ from .nginx import Instance
 from .routes import Routes
 from .security import load_json, store_private
 from .status import IDLE, PublisherStatus, publisher_signal, wireguard_route
+
+
+def direct_peer(root, local, home):
+    """Optional extra media source. HOME alone controls status and provisioning."""
+    path = root / "direct.json"
+    if not path.exists():
+        return None
+    try:
+        data = load_json(path)
+        if set(data) != {"client"} or data["client"] in (local, home):
+            raise ValueError("Unexpected client")
+        wireguard_route(local, data["client"])
+        return data["client"]
+    except (ValueError, TypeError, OSError, RuntimeError, subprocess.SubprocessError):
+        print("Direct peer unavailable. Retaining the HOME path.", flush=True)
+        return None
 
 
 def ready_to_commit(bridges):
@@ -39,7 +56,8 @@ def run_relay(root, module, local, peer, seconds, notes, *, keep=lambda: True):
         pushes = [bridge.target.push(bridge.port) for bridge in bridges.values()]
         relay = stack.enter_context(Instance(session, module, pushes, production=True))
         gateway = stack.enter_context(Gateway(root, local, peer, client["sha256"], relay,
-                                               lab=False, seconds=seconds, bridges=bridges, notes=notes, permitted=permitted))
+                                               lab=False, seconds=seconds, bridges=bridges, notes=notes, permitted=permitted,
+                                               direct=direct_peer(root, local, peer) if seconds is None else None))
         if notes:
             def signal():
                 if pending and not gateway.ready.is_set():
@@ -75,6 +93,7 @@ def run_relay(root, module, local, peer, seconds, notes, *, keep=lambda: True):
                         routes.discard()
                     raise RuntimeError("Candidate did not connect. Retained the previous accepted routes.")
             state = {"armed": True, "publisher": gateway.ready.is_set(), "pending": pending,
+                     "direct_available": gateway.direct is not None, "direct_checks": gateway.direct_preflights,
                      "notes_permitted": notes and not pending,
                      "outputs": {name: bridge.health() for name, bridge in bridges.items()}}
             store_private(root / "health.json", dict(state, observed_at=int(time.time())))

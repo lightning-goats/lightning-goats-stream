@@ -7,6 +7,7 @@ The project follows the [Lightning Goats license](../LICENSE) from the [pinned o
 | Gradle 8.9 wrapper | Builds the APK. The launcher looks for a checkout-local JDK and SDK. | [Distribution license](licenses/GRADLE-8.9-LICENSE.txt), [notice](licenses/GRADLE-8.9-NOTICE.txt) |
 | Kotlin 2.0.21 | JVM and Android standard library | [Apache 2.0](../app/src/main/assets/licenses/APACHE-2.0-ZXING-LICENSE.txt), [JetBrains notice](../app/src/main/assets/licenses/KOTLIN-NOTICE.txt) |
 | JetBrains annotations 13.0 | Kotlin dependency | [Apache 2.0](https://github.com/JetBrains/java-annotations/blob/master/LICENSE.txt) |
+| WireGuard Android tunnel 1.0.20260102 | Optional direct LG1 transport, GoBackend only | [Upstream](https://git.zx2c4.com/wireguard-android/), [runtime notices](../app/src/main/assets/licenses/WIREGUARD-NOTICE.txt) |
 | ZXing Core 3.5.3 | Two synthetic program QR textures | [License](../app/src/main/assets/licenses/APACHE-2.0-ZXING-LICENSE.txt), [notice](../app/src/main/assets/licenses/ZXING-NOTICE.txt) |
 | JUnit 4.13.2 and JSON-java 20240303 | JVM tests only | [JUnit](https://github.com/junit-team/junit4/blob/r4.13.2/LICENSE-junit.txt), [JSON-java](https://github.com/stleary/JSON-java/blob/20240303/LICENSE) |
 | Android SDK, NDK and build tools | Local toolchain installed separately by the operator | [Android SDK license](https://developer.android.com/studio#terms) |

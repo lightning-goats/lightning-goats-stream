@@ -2,6 +2,7 @@ package org.lightninggoats.shield
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
 import android.view.WindowManager
@@ -50,10 +51,104 @@ internal class RelayPanel(
             .show()
     }
 
+    private val tunnel = DirectRoute(tv.applicationContext)
+    val hasDirect get() = paired && tunnel.configured
+    val direct get() = prefs.getBoolean("direct", false)
+    val pathLabel get() = if (direct) "Direct LG1" else "Via HOME"
+
+    private fun stored(): RelayGrant {
+        val plain = vault.read()
+        return try { RelayGrant.restore(plain) } finally { plain.fill(0) }
+    }
+
+    private fun routed(): RelayGrant {
+        val grant = stored()
+        return if (direct) RelayGrant(tunnel.connect(grant.identity), grant.token) else grant
+    }
+
+    fun provision(fields: JSONObject): String {
+        check(idle() && paired && !busy && !direct && testGrant == null && testPlan == null)
+        return tunnel.provision(fields, stored().identity).also { refresh(null) }
+    }
+
+    fun chooseRoute() {
+        if (!idle() || busy || !hasDirect) return
+        if (direct) {
+            if (prefs.edit().putBoolean("direct", false).commit()) {
+                tunnel.close()
+                refresh("Via HOME   •   Off air")
+            }
+            return
+        }
+        val permission = VpnService.prepare(tv)
+        if (permission != null) {
+            tv.startActivityForResult(permission, 3193)
+        } else checkDirect()
+    }
+
+    fun checkDirect() {
+        if (!idle() || busy || !hasDirect || direct || held) return
+        busy = true
+        result = "directCheck"
+        val ticket = ++generation
+        refresh("Checking LG1 over WireGuard…")
+        thread(name = "Studio-DirectCheck") {
+            val passed = runCatching {
+                val grant = stored()
+                val route = tunnel.connect(grant.identity)
+                val plan = RelayGrant(route, grant.token).inspect()
+                plan.current && !plan.lab && plan.openEnded
+            }.getOrDefault(false)
+            handler.post {
+                if (ticket != generation) return@post
+                if (passed && idle() && prefs.edit().putBoolean("direct", true).commit()) {
+                    finish("directReady", "Direct LG1 verified   •   Off air")
+                } else {
+                    tunnel.close()
+                    finish("failed", "Direct check failed   •   Still via HOME")
+                }
+            }
+        }
+    }
+
+    @Volatile private var upload = ""
+
+    fun uploadCheck(useDirect: Boolean, kbps: Int, paced: Boolean) {
+        check(canReview(false) && paired && !busy && !held && testGrant == null && testPlan == null)
+        check(kbps in setOf(1800, 2200, 2700, 3200, 4200, 5200))
+        check(!useDirect || direct)
+        busy = true
+        upload = ""
+        result = "upload"
+        val ticket = ++generation
+        refresh("Private upload check   •   Off air")
+        thread(name = "Studio-Upload") {
+            val outcome = runCatching {
+                val grant = if (useDirect) routed() else stored()
+                grant.uploadCheck(kbps, paced) { upload = it }
+                "measured"
+            }.getOrElse {
+                if (useDirect) tunnel.close()
+                "failed-" + it.javaClass.simpleName
+            }
+            handler.post {
+                if (generation == ticket) finish(outcome, "Upload check finished   •   Off air")
+            }
+        }
+    }
+
+    fun closeRoute() = tunnel.close()
+
+    private fun resetRoute() {
+        check(prefs.edit().remove("direct").commit())
+        tunnel.clear()
+    }
+
     val paired get() = vault.exists
 
     fun status(state: JSONObject) {
-        state.put("relaySaved", paired).put("pairing", busy).put("pairResult", result)
+        state.put("uploadMs", upload).put("directConfigured", hasDirect).put("directSelected", direct)
+            .put("relaySaved", paired).put("pairing", busy).put("pairResult", result)
             .put("videoKbps", videoRate.kbps).put("held", held).put("testSession", testPlan != null)
             .put("reviewVisible", reviewDialog && dialog?.isShowing == true)
     }
@@ -81,6 +176,7 @@ internal class RelayPanel(
     fun cancel() {
         testPlan = null
         testGrant = null
+        if (busy && result == "directCheck") tunnel.close()
         if (busy) finish("cancelled")
     }
 
@@ -109,6 +205,7 @@ internal class RelayPanel(
         question("Forget this relay?", "Remove this Shield’s publish permission from local storage. " +
             "Revoke it on LG1 too. This leaves the camera profile unchanged.", "Forget relay", 60) {
             try {
+                resetRoute()
                 vault.clear()
                 finish("forgotten", "Relay forgotten   •   Off air")
             } catch (_: Exception) {
@@ -143,6 +240,7 @@ internal class RelayPanel(
                         finish("enrolled")
                     } else {
                         try {
+                            resetRoute()
                             val plain = grant.sealedInput()
                             try { vault.write(plain) } finally { plain.fill(0) }
                             finish("paired", "Relay paired   •   Off air")
@@ -206,16 +304,13 @@ internal class RelayPanel(
         refresh("Checking destinations   •   Off air")
         thread(name = "Studio-Preflight") {
             val plan = runCatching {
-                val grant = test ?: run {
-                    val plain = vault.read()
-                    try { RelayGrant.restore(plain) } finally { plain.fill(0) }
-                }
-                grant.inspect()
+                (test ?: routed()).inspect()
             }.getOrNull()
             handler.post {
                 if (ticket != generation) return@post
                 if (plan == null || !plan.current || plan.lab != lab || !lab && held || !canReview(lab)) {
-                    finish("failed", "Relay unavailable   •   Check LG1, HOME and pairing   •   Off air")
+                    if (plan == null && !lab && direct) tunnel.close()
+                    finish("failed", "Relay unavailable   •   $pathLabel   •   Stop preview to change route in Settings")
                     return@post
                 }
                 val notes = if (plan.notes) "HOME may publish public Nostr notes." else "Nostr notes are disarmed."
@@ -228,7 +323,7 @@ internal class RelayPanel(
                 question(if (lab) "$action private stream?" else "Send to " + plan.destinations + "?",
                     if (lab) "${videoRate.label} to two private test receivers on the laptop. No provider connection or posts."
                     else "This can start a public broadcast. Camera audio is on even when the TV is muted.\n\n" +
-                        "1080p30   •   ${videoRate.label}   •   HTML overlay   •   $duration\n" + notes + warning + "\n\nTV off can leave you live. Stop here before leaving.",
+                        "1080p30   •   ${videoRate.label}   •   $pathLabel   •   $duration\n" + notes + warning + "\n\nTV off can leave you live. Stop here before leaving.",
                     if (lab) "$action test" else "$action broadcast", 55) {
                     if (plan.current && (lab || !held) && canReview(lab)) {
                         finish("confirmed")

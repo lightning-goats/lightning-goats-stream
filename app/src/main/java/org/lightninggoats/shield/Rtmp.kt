@@ -8,12 +8,39 @@ import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** Smooth keyframe bursts before TLS. Never bank unused bandwidth across stalls. */
+internal class RelayPacer(
+    private val sink: OutputStream, private val kbps: Int,
+    private val clock: () -> Long = System::nanoTime,
+    private val sleep: (Long) -> Unit = { TimeUnit.NANOSECONDS.sleep(it) }
+) : OutputStream() {
+    private var next: Long? = null
+    override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+    override fun write(data: ByteArray, off: Int, len: Int) {
+        var sent = 0
+        while (sent < len) {
+            // Two TCP segments per TLS record on the 1280-byte tunnel.
+            val count = minOf(2360, len - sent)
+            val delay = next?.minus(clock()) ?: 0L
+            if (delay > 0) sleep(delay)
+            val now = clock()
+            // Allow one millisecond of scheduler jitter without accumulating drift.
+            next = ((next ?: now).takeIf { now - it <= 1_000_000L } ?: now) + count * 8_000_000L / kbps
+            sink.write(data, off + sent, count)
+            sent += count
+        }
+    }
+    override fun flush() = sink.flush()
+    override fun close() = sink.close()
+}
 
 internal fun ByteBuffer.copyBytes(): ByteArray = ByteArray(remaining()).also { duplicate().get(it) }
 
@@ -125,7 +152,9 @@ private class LabConnection(private val config: LabConfig, private val stats: St
         val transport = plan?.grant?.identity?.connect(socket) ?: socket.apply {
             connect(InetSocketAddress(config.sink, config.sinkPort), 3500)
         }
-        output = DataOutputStream(BufferedOutputStream(transport.getOutputStream(), 65536))
+        val sink = transport.getOutputStream()
+        val paced = if (plan == null) sink else RelayPacer(sink, (config.videoRate.kbps + 200) * 115 / 100)
+        output = DataOutputStream(BufferedOutputStream(paced, 65536))
         input = DataInputStream(BufferedInputStream(transport.getInputStream()))
         output.writeByte(3)
         output.write(ByteArray(1536))
@@ -251,7 +280,8 @@ private class LabConnection(private val config: LabConfig, private val stats: St
             else -> 3
         }
         output.writeChunks(channel, kind, stream, time, bytes, chunk)
-        output.flush()
+        // Interleaved audio is immediately followed by its video frame.
+        if (plan == null || kind != 8) output.flush()
     }
 
     override fun close() {
@@ -285,27 +315,49 @@ internal class Packet(
     val video: Boolean, val bytes: ByteArray, val ptsUs: Long, val key: Boolean,
     val queuedNs: Long = System.nanoTime()
 ) {
-    fun expired(nowNs: Long) = nowNs - queuedNs > 2_000_000_000L
+    fun expired(nowNs: Long, budgetNs: Long = 2_000_000_000L) = nowNs - queuedNs > budgetNs
 }
 
 // About 73 packets/s at 30 Hz AVC + 44.1 kHz AAC. A short Wi-Fi stall must
 // not force a new GOP. Also check wall age when the input rate drops.
-internal class SendQueue {
+internal class SendQueue(relay: Boolean = false) {
     companion object { const val LIMIT = 160 }
-    private val pending = ArrayBlockingQueue<Packet>(LIMIT)
+    val limit = if (relay) 2 * LIMIT else LIMIT
+    val budgetNs = if (relay) 4_000_000_000L else 2_000_000_000L
+    private val pending = ArrayBlockingQueue<Packet>(limit)
     val size get() = pending.size
     fun offer(packet: Packet): Boolean =
-        pending.peek()?.expired(packet.queuedNs) != true && pending.offer(packet)
+        pending.peek()?.expired(packet.queuedNs, budgetNs) != true && pending.offer(packet)
     fun poll(): Packet? = pending.poll(200, TimeUnit.MILLISECONDS)
     fun clear() = pending.clear()
+}
+
+/** A congested socket may still be healthy. After discarding dependencies
+ * resume only on a newly encoded IDR, keeping the original RTMP timeline. */
+internal class RelayRecovery {
+    private var cutoff: Long? = null
+    var floorUs = Long.MIN_VALUE
+        private set
+
+    @Synchronized fun discard(nowNs: Long) { cutoff = nowNs }
+
+    @Synchronized fun accept(packet: Packet): Boolean {
+        val start = cutoff ?: return packet.ptsUs >= floorUs
+        if (packet.queuedNs < start || !packet.video || !packet.key) return false
+        floorUs = packet.ptsUs
+        cutoff = null
+        return true
+    }
 }
 
 internal class Publisher(
     private val config: LabConfig, private val stats: Stats,
     private val fail: (String, Throwable) -> Unit, private val sync: () -> Unit
 ) : Closeable {
-    private val packets = SendQueue()
+    private val packets = SendQueue(config.relay != null)
+    private val recovery = RelayRecovery()
     private val active = AtomicBoolean(true)
+    @Volatile private var accepting = false
     private val requestReset = AtomicBoolean()
     @Volatile private var video: ByteArray? = null
     @Volatile private var audio: ByteArray? = null
@@ -315,7 +367,7 @@ internal class Publisher(
 
     fun start(hasAudio: Boolean) {
         needsAudio = hasAudio
-        stats.put("sendQueueLimit", SendQueue.LIMIT)
+        stats.put("sendQueueLimit", packets.limit)
         worker.start()
     }
 
@@ -325,7 +377,9 @@ internal class Publisher(
     }
 
     fun offer(packet: Packet) {
-        if (!active.get()) return
+        // A relay reconnect can outlast the entire latency budget. Start
+        // from a fresh IDR instead of queuing through backoff and handshake.
+        if (!active.get() || (config.relay != null && !accepting)) return
         if (!packets.offer(packet)) overflow()
         val depth = packets.size
         stats.put("sendQueue", depth)
@@ -334,10 +388,17 @@ internal class Publisher(
 
     private fun overflow() {
         stats.increment("publishOverflows")
-        reset()
+        if (config.relay == null) {
+            reset()
+            return
+        }
+        recovery.discard(System.nanoTime())
+        packets.clear()
+        sync()
     }
 
     fun reset() {
+        accepting = false
         packets.clear()
         requestReset.set(true)
         connection?.close()
@@ -356,6 +417,10 @@ internal class Publisher(
                 if (!active.get()) break
                 stats.put("publish", "Connecting to " + target)
                 link.open()
+                if (config.relay != null) {
+                    packets.clear()
+                    accepting = true
+                }
                 number++
                 stats.increment("connections")
                 if (backoff != 350L || video != null) sync()
@@ -364,10 +429,12 @@ internal class Publisher(
                 while (active.get() && !requestReset.get()) {
                     val packet = packets.poll() ?: continue
                     if (!active.get() || requestReset.get()) break
-                    if (packet.expired(System.nanoTime())) {
+                    if (packet.expired(System.nanoTime(), packets.budgetNs)) {
                         overflow()
-                        break
+                        if (config.relay == null) break
+                        continue
                     }
+                    if (!recovery.accept(packet)) continue
                     if (!packet.video) {
                         // Audio is decoded ahead of the scheduled video presentation.
                         // Preserve preroll and interleave it against actual video PTS.
@@ -389,7 +456,7 @@ internal class Publisher(
                     try {
                         while (bufferedAudio.isNotEmpty() && bufferedAudio.first().ptsUs <= packet.ptsUs) {
                             val sample = bufferedAudio.removeFirst()
-                            if (sample.ptsUs >= origin) {
+                            if (sample.ptsUs >= maxOf(origin, recovery.floorUs)) {
                                 link.sample(sample, ((sample.ptsUs - origin + 500) / 1000).toInt())
                                 stats.increment("sentAudio")
                             }
@@ -423,6 +490,7 @@ internal class Publisher(
                     }
                 }
             } finally {
+                accepting = false
                 link.close()
                 connection = null
                 packets.clear()

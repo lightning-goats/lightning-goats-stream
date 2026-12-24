@@ -1,15 +1,37 @@
 # Lightning Goats Stream station
 
-The normal state is **ready and off air**. HOME passes one connection from the paired Shield and verifies LG1 status over WireGuard. LG1 maintains its private listener whenever configured, paired and free of maintenance holds. No daily laptop step, 12-hour cutoff or automatic sunrise broadcast is involved. A service restart returns to readiness and requires a new TV confirmation to resume sending.
+The normal state is **ready and off air**. The paired Shield can send directly to LG1 over WireGuard or pass the same encrypted stream through HOME. HOME verifies LG1 status separately on both paths. LG1 maintains its private listener whenever configured, paired and free of maintenance holds. No daily laptop step, 12-hour cutoff or automatic sunrise broadcast is involved. A service restart returns to readiness and requires a new TV confirmation to resume sending.
 
 ## Start a supervised broadcast
 
-Before opening the camera, use **Settings → Bitrate** to change the shared video target. The Shield saves your selection. Both destinations receive the same 1080p30 AVC stream at 3, 4, 5 (default) or 6.8 Mbps, plus 128 kbps AAC and transport overhead. To change it later, stop the session first. Pause and resume keep the same encoder and bitrate. Upgrade LG1 before the app because earlier relays only accept 3 Mbps.
+Before opening the camera, use **Settings → Bitrate** to change the shared video target. The Shield saves your selection. Both destinations receive the same 1080p30 AVC stream at 1.5, 2, 2.5, 3, 4, 5 (default) or 6.8 Mbps, plus 128 kbps AAC and transport overhead. To change it later, stop the session first. Pause and resume keep the same encoder and bitrate. Upgrade LG1 before the app because earlier relays reject unrecognized rates.
 
 1. Wait for camera power. On the TV open **Lightning Goats Stream → Camera preview**. Verify current video, ticker, both receiving codes and sound. A fresh preview starts with the TV muted. Camera audio goes to viewers even if TV sound is muted.
 2. Keep the prior OBS publisher and other announcement watchers off. Confirm the desired broadcast, visibility, matching reusable key, auto-start and auto-stop settings in YouTube Studio. A public lookup cannot see every private or unlisted broadcast. Check available zap.stream credit. Basic currently uses unencrypted RTMP from LG1 to zap.stream. On that final leg the key and video are exposed on the network.
 3. From preview press **OK → Left → Go live… → OK**. Review the destination names, camera audio, notes and plaintext warning. Select **Start broadcast** and press OK. The choice defaults to Cancel. Back hides the panel. Keep the app open. See [TV power and remote controls](operator.md#turning-off-the-tv). Turning off the TV can leave you live.
 4. Use **Pause streaming** to keep the preview. Resume requires a fresh confirmation and may create a new YouTube broadcast. Stop on the TV to finish. If camera power goes off, sustained loss of video stops the program after about ten seconds. Loss of the very first picture has a separate startup timeout. The relay remains ready and the next start is manual. Check both providers are ended and end the broadcast in Studio if necessary. Leave HOME running through goal retirement.
+
+## Upload buffering
+
+The relay sender paces large keyframes in small writes. Its queue holds up to 320 audio and video packets or four seconds, whichever comes first. This is a limit on backlog. The sender does not wait for the queue to fill. During connection setup and backoff it discards frames and requests a fresh keyframe when connected.
+
+On a queue overrun the sender discards stale frames and requests a new keyframe without intentionally disconnecting LG1. Viewers may see a skip. The sender keeps the original timeline and discards late audio before that keyframe. Socket failures and missing relay receipts still cause retries. If the path consistently falls behind, reduce the shared bitrate or switch to HOME off air.
+
+## Direct LG1 and HOME fallback
+
+**Direct LG1** sends one encrypted program from the Shield to LG1. HOME continues serving the HTML page, checking both destinations and managing Nostr. The Android VPN includes only Lightning Goats Stream and one LG1 IPv4 host route. The camera and HTML stay on the LAN. The Shield generates its private key locally and seals it with Android Keystore. Both routes verify the paired LG1 certificate and use the same publisher credential.
+
+- To change paths, stop the session including preview. Open **Settings → Use direct** or **Use HOME**. The button offers the other route. The standby screen and broadcast confirmation show the selected route. The bitrate is independent of the route.
+- Approve the system VPN request only for Lightning Goats Stream. Android can replace an existing VPN when granting permission. A successful direct check saves the selection without sending video. After a failed check, stay on HOME and verify the peer and VPN permission. To recover a revoked permission, switch to HOME and select direct again. A failed connection never starts a second publisher.
+- To return to HOME, choose **Use HOME** and start preview again. To change a running broadcast, stop first and confirm a new start manually. This can create a new YouTube event.
+- For an off-air comparison with Direct LG1 selected and the app open, run `.private/venv/bin/python tools/direct.py compare` from Fedora. This sends 4.8 MB of disposable data per path over the paired TLS connection, with simulated 200 kB keyframe bursts at a nominal 3.2 Mbps total. Expect about 12 seconds per path and some intentional pacing delay. LG1 acknowledges each 400 kB and discards the bytes before the publish path. A successful comparison measures transport only. It cannot verify playback or predict prolonged congestion.
+- From Fedora run `.private/venv/bin/python tools/direct.py status`. A handshake proves the tunnel has exchanged packets. A positive direct check count confirms an authenticated preflight since relay startup. While sending, check **direct_socket**, **publisher** and both **sending** flags. The socket closes after an idle preflight. Verify actual playback independently.
+
+### First-time setup on an existing paired station
+
+Keep the regular HOME pairing. The optional peer installer is specific to this station's wg-quick wg0 IPv4 /24 and firewalld setup. With the new paired app idle, run `.private/venv/bin/python tools/direct.py check --endpoint HOST` with LG1's public DNS name. This checks that the address belongs to LG1 and validates the proposed service. After deployment approval and while off air, use the same command with `install`. It transfers public peer data only. Keep the assigned address reserved in the VPN inventory. The peer is managed separately from wg0.conf.
+
+Load the direct-capable relay release off air after installing the peer. The relay reads the additional source from its private direct.json at startup. Only the media listener gains this source. Existing HOME enrollment, status and signing paths stay unchanged. The dedicated systemd unit checks the firewalld drop rules before adding the peer. For a lost Shield, disable and stop lightning-goats-shield-peer.service on LG1, verify the peer is absent, and revoke the paired publisher separately. Keep the filtering rules until the peer has been removed. Replacing keys or changing the endpoint requires reprovisioning.
 
 ## Optional laptop checks
 
@@ -37,9 +59,10 @@ The NIP-46 client uses HOME’s configured signing routes independently of publi
 |---|---|---|
 | HOME | `lightning-goats-passage.service` | Shield LAN source only, TCP 31935, opaque TLS through to LG1 |
 | HOME | `lightning-goats-announcer.service` | Separate Nostr client process, publisher status and outbox |
+| LG1 | `lightning-goats-shield-peer.service` | Optional restricted WireGuard peer for direct media |
 | LG1 | `lightning-goats-relay.service` | Standby, mutual TLS status on TCP 31936, supervised ingress on TCP 31935 |
 
-LG1 accepts these two ports only from HOME’s WireGuard address on the WireGuard interface zone. The dedicated media prefix uses a separate nginx process with loopback RTMP and stats, a one-use publication ticket, no playback, no access log and two independent provider transports. Existing nginx, HLS proxy, receive, bunker, overlay, OBS and routing configurations remain separate. Neither SSH nor Fedora carries live video.
+LG1 accepts both ports from HOME’s WireGuard address. The optional dedicated Shield peer can reach only TCP 31935 on LG1. Its other destinations and forwarding are blocked. The dedicated media prefix uses a separate nginx process with loopback RTMP and stats, a one-use publication ticket, no playback, no access log and two independent provider transports. Existing nginx, HLS proxy, receive, bunker, overlay, OBS and routing configurations remain separate. Neither SSH nor Fedora carries live video.
 
 Each host uses its existing unprivileged station account and owner-only directories under `~/.lightning-goats-shield/`. The service unit's WorkingDirectory selects a versioned bundle under `staging/`. Server credentials, private network settings, outbox and certificates are outside the bundle. Host TLS keys stay on their origin host. The station copies neither the signer identity key nor the announcement client to the Shield or LG1.
 

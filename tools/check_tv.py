@@ -163,7 +163,7 @@ def exercise(device, control, lab, report, options, references):
     press(device, "back")
     report["resumed"] = observe(control, lab, 12, references, paused=False)
     target = state.get("videoKbps")
-    check(target in (3000, 4000, 5000, 6800) and
+    check(target in (1500, 2000, 2500, 3000, 4000, 5000, 6800) and
           all(report[phase]["app"].get("targetVideoKbps") == target for phase in ("before", "resumed")),
           "The private encoder did not retain the selected bitrate")
     check(lab.gateway.sessions == 2 and min(x-y for x,y in zip(counts(lab), b["counts"])) > 150,

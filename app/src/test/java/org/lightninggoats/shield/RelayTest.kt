@@ -9,6 +9,45 @@ import java.nio.ByteBuffer
 import java.util.Base64
 
 class RelayTest {
+    @Test fun overflowRequiresFreshIdrAndRejectsLateAudio() {
+        val gate = RelayRecovery()
+        fun frame(pts: Long, video: Boolean, key: Boolean, time: Long) =
+            Packet(video, byteArrayOf(), pts, key, time)
+        gate.discard(100)
+        assertFalse(gate.accept(frame(1, true, true, 99)))
+        assertFalse(gate.accept(frame(2, true, false, 101)))
+        assertFalse(gate.accept(frame(3, false, true, 102)))
+        assertTrue(gate.accept(frame(4, true, true, 103)))
+        assertFalse(gate.accept(frame(3, false, false, 104)))
+        assertTrue(gate.accept(frame(5, false, false, 105)))
+        assertTrue(gate.accept(frame(6, true, false, 106)))
+        gate.discard(107)
+        assertFalse(gate.accept(frame(7, true, false, 108)))
+    }
+
+
+    @Test fun relayQueueIsBoundedEvenWithSparseInput() {
+        val queue = SendQueue(true)
+        assertEquals(320, queue.limit)
+        assertTrue(queue.offer(Packet(true, byteArrayOf(), 0, true, 0)))
+        assertTrue(queue.offer(Packet(true, byteArrayOf(), 1, false, 4000000000L)))
+        assertFalse(queue.offer(Packet(true, byteArrayOf(), 2, false, 4000000001L)))
+    }
+
+    @Test fun relayPacingPreservesBytesAndDoesNotBankIdleTime() {
+        val output = ByteArrayOutputStream()
+        var now = 0L
+        val waits = mutableListOf<Long>()
+        val pacer = RelayPacer(output, 4000, { now }, { waits.add(it); now += it })
+        val source = ByteArray(4722) { it.toByte() }
+        pacer.write(source, 1, 4721)
+        assertEquals(listOf(4720000L, 4720000L), waits)
+        now += 3000000000L
+        pacer.write(source, 0, 2361)
+        assertEquals(listOf(4720000L, 4720000L, 4720000L), waits)
+        assertArrayEquals(source.copyOfRange(1, 4722) + source.copyOf(2361), output.toByteArray())
+    }
+
     @Test fun monitoringRetriesPartialWritesAndNeverReusesTheEncodersPcmBuffer() {
         val block = MonitorBlock()
         val original = ByteArray(4096) { it.toByte() }
@@ -48,6 +87,32 @@ class RelayTest {
         RelayPlan(RelayGrant(RelayIdentity(profile, lab), "f".repeat(64)),
             ByteArray(17).apply { this[0] = flags.toByte() }, seconds)
 
+    @Test fun directRoutePreservesThePinnedPairingAndScopesTheVpn() {
+        val original = RelayIdentity(profile("10.0.0.4", "10.0.0.2"), false)
+        val direct = original.direct { error("no network in unit test") }
+        assertEquals(original.fingerprint, direct.fingerprint)
+        assertEquals(original.server, direct.via)
+        assertEquals(original.via, RelayIdentity(direct.json(), false).via)
+        assertThrows(IllegalArgumentException::class.java) { RelayIdentity(profile(), true).direct {} }
+        val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
+        val fields = JSONObject().put("server", "10.0.0.4").put("client", "10.0.0.6")
+            .put("endpoint", "203.0.113.4").put("port", 51820).put("publicKey", publicKey)
+        val profile = DirectProfile(fields, original)
+        val config = profile.config(com.wireguard.crypto.KeyPair(), "org.test")
+        assertEquals(setOf("org.test"), config.`interface`.includedApplications)
+        assertTrue(config.`interface`.dnsServers.isEmpty())
+        assertEquals("10.0.0.6/32", config.`interface`.addresses.single().toString())
+        assertEquals("10.0.0.4/32", config.peers.single().allowedIps.single().toString())
+        for ((field, value) in listOf("client" to "10.0.0.2", "client" to "127.0.0.1",
+                "client" to "10.0.0.4", "server" to "10.0.0.5", "endpoint" to "localhost",
+                "endpoint" to "192.168.1.1", "allowed" to "0.0.0.0/0", "privateKey" to publicKey,
+                "port" to 0, "port" to "51820")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectProfile(JSONObject(fields.toString()).put(field, value), original)
+            }
+        }
+    }
+
     @Test fun confirmationRequiresFreshProductionGrantForThisCamera() {
         val camera = LabConfig(JSONObject().put("fixture", false).put("source", "10.0.0.3")
             .put("user", "fixture").put("password", "test").put("overlay", "http://10.0.0.2:8000/overlay.html"))
@@ -62,7 +127,7 @@ class RelayTest {
         assertFalse(preview.broadcast || preview.publish)
         assertEquals(5000, preview.videoRate.kbps)
         assertEquals(VideoRate.DEFAULT, VideoRate.saved(-1))
-        assertEquals(listOf(3000, 4000, 5000, 6800), VideoRate.values().map { it.kbps })
+        assertEquals(listOf(1500, 2000, 2500, 3000, 4000, 5000, 6800), VideoRate.values().map { it.kbps })
         for (rate in VideoRate.values()) {
             val saved = StationProfile.preview(StationProfile.serialize(camera), VideoRate.saved(rate.kbps))
             val fresh = plan(profile("10.0.0.4", "10.0.0.2"), false, 7)

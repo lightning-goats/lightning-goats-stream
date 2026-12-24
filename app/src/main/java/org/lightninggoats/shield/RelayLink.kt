@@ -27,11 +27,20 @@ private fun ByteArray.hex() = buildString {
 }
 private fun ByteArray.sha() = MessageDigest.getInstance("SHA-256").digest(this)
 
-/** The Shield opens the LAN hop to HOME, but authenticates the certificate
- * of LG1. Only isolated diagnostics may connect to the ADB loopback. */
-internal class RelayIdentity(private val profile: JSONObject, val laboratory: Boolean) {
+/** Both HOME and direct WireGuard paths authenticate the pinned LG1 certificate. Only isolated diagnostics may connect to the ADB loopback. */
+internal class RelayIdentity private constructor(private val profile: JSONObject, val laboratory: Boolean,
+                                                private val bindTunnel: ((Socket) -> Unit)?) {
+    constructor(profile: JSONObject, laboratory: Boolean) : this(profile, laboratory, null)
+
+    fun direct(bind: (Socket) -> Unit): RelayIdentity {
+        require(!laboratory && bindTunnel == null)
+        return RelayIdentity(json(), false, bind)
+    }
+
+    val isDirect get() = bindTunnel != null
     val server: InetAddress = privateIp(profile.getString("address"), laboratory)
-    val via: InetAddress = privateIp(profile.getString("via"), laboratory)
+    private val home: InetAddress = privateIp(profile.getString("via"), laboratory)
+    val via get() = if (isDirect) server else home
     private val der = Base64.getDecoder().decode(profile.getString("cert"))
     private val leaf = CertificateFactory.getInstance("X.509")
         .generateCertificate(ByteArrayInputStream(der)) as X509Certificate
@@ -41,8 +50,8 @@ internal class RelayIdentity(private val profile: JSONObject, val laboratory: Bo
     init {
         require(profile.keys().asSequence().toSet() == setOf("version", "address", "port", "via", "cert"))
         require(profile.get("version") == 1 && profile.get("port") == RELAY_PORT)
-        require(server.isLoopbackAddress == laboratory && via.isLoopbackAddress == laboratory)
-        require(laboratory || server != via)
+        require(server.isLoopbackAddress == laboratory && home.isLoopbackAddress == laboratory)
+        require(laboratory || server != home)
         require(der.size in 200..2048 && der.contentEquals(leaf.encoded))
         require(leaf.basicConstraints < 0 && leaf.subjectAlternativeNames?.any {
             it.first() == 7 && it.getOrNull(1) == server.hostAddress
@@ -64,6 +73,7 @@ internal class RelayIdentity(private val profile: JSONObject, val laboratory: Bo
         leaf.checkValidity()
         raw.soTimeout = 5000
         raw.tcpNoDelay = true
+        bindTunnel?.invoke(raw)
         raw.connect(InetSocketAddress(via, RELAY_PORT), 4000)
         val tls = factory.createSocket(raw, server.hostAddress, RELAY_PORT, true) as SSLSocket
         try {
@@ -114,6 +124,45 @@ internal class RelayGrant(val identity: RelayIdentity, val token: String) {
         check(!identity.laboratory)
         return JSONObject().put("identity", identity.json()).put("token", token)
             .toString().toByteArray().also { require(it.size in 1..4096) }
+    }
+
+    /** Disposable paced records only. No media, RTMP handshake or publish command. */
+    fun uploadCheck(kbps: Int, paced: Boolean, progress: (String) -> Unit) {
+        val block = ByteArray(12500).also { SecureRandom().nextBytes(it) }
+        Socket().use { raw ->
+            raw.sendBufferSize = 128 * 1024
+            val timer = java.util.Timer(true)
+            timer.schedule(object : java.util.TimerTask() {
+                override fun run() { runCatching { raw.close() } }
+            }, 32000L)
+            try {
+                identity.connect(raw).use { tls ->
+                    val out = tls.outputStream
+                    val input = DataInputStream(tls.inputStream)
+                    out.write("UPLOAD-1\n".toByteArray())
+                    out.write(token.toByteArray())
+                    out.flush()
+                    check(input.readUnsignedByte() == 85)
+                    val sink = if (paced) RelayPacer(out, kbps * 115 / 100) else out
+                    val start = System.nanoTime()
+                    var worst = 0L
+                    repeat(384) { i ->
+                        // Six equal groups, each with a 200 kB initial burst.
+                        val slot = i / 64 * 64L * 3 + maxOf(0, i % 64 - 15) * 4
+                        val target = start + slot * 100_000_000_000L / (3 * kbps)
+                        TimeUnit.NANOSECONDS.sleep(target - System.nanoTime())
+                        sink.write(block)
+                        worst = maxOf(worst, (System.nanoTime() - target) / 1_000_000)
+                        if (i % 32 == 31) progress("${i + 1},$worst")
+                    }
+                    out.flush()
+                    val arrivals = List(12) { input.readInt() }
+                    progress("384,$worst," + arrivals.joinToString(","))
+                }
+            } finally {
+                timer.cancel()
+            }
+        }
     }
 
     /** Authenticated read-only preflight. No command to start a stream. */

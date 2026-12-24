@@ -13,13 +13,14 @@ from .publisher import LocalPublisher
 from .rtmp import amf, decode, messages, read, reply, send
 from .security import PORT, credential_hash, local_address, server_context
 
+UPLOAD = b"UPLOAD-1\n"
 PREFLIGHT = b"STUDIO-ROUTES-1\n"
 OFFER = b"STUDIO-READY-1\n"
 SCENES = {True: "studio-check", False: "studio-live"}
 METADATA = {"width": 1920, "height": 1080, "framerate": 30, "videocodecid": 7, "videodatarate": 3000,
             "audiocodecid": 10, "audiosamplerate": 44100, "audiodatarate": 128, "audiochannels": 2}
 ENVELOPE = amf("@setDataFrame") + amf("onMetaData")
-PROFILES = {rate: {**METADATA, "videodatarate": rate} for rate in (3000, 4000, 5000, 6800)}
+PROFILES = {rate: {**METADATA, "videodatarate": rate} for rate in (1500, 2000, 2500, 3000, 4000, 5000, 6800)}
 HEADERS = {rate: ENVELOPE + amf(profile) for rate, profile in PROFILES.items()}
 HEAD = HEADERS[3000]  # Original G1 fixture
 
@@ -36,6 +37,11 @@ def _command(incoming, sid, name, transaction):
 
 def authorize(conn, stream, lab, verifier, session, remaining):
     first = read(stream, 1)
+    if first == UPLOAD[:1]:
+        if read(stream, len(UPLOAD) - 1) != UPLOAD[1:] or not hmac.compare_digest(
+                credential_hash(read(stream, 64)), verifier):
+            raise ValueError("Invalid upload check")
+        return UPLOAD
     if first == PREFLIGHT[:1]:
         if read(stream, len(PREFLIGHT) - 1) != PREFLIGHT[1:] or not hmac.compare_digest(
                 credential_hash(read(stream, 64)), verifier):
@@ -79,6 +85,16 @@ def authorize(conn, stream, lab, verifier, session, remaining):
         raise ValueError("Not authorized")
     reply(conn, 1, "onStatus", 0, None, {"level": "status", "code": "NetStream.Publish.Start"})
     return incoming
+
+
+def discard_upload(conn, stream):
+    """Fixed-size sink. Report cumulative arrival times without retaining data."""
+    conn.sendall(b"U")
+    start = time.monotonic()
+    for _ in range(12):
+        for _ in range(32):
+            read(stream, 12500)
+        conn.sendall(int((time.monotonic() - start) * 1000).to_bytes(4))
 
 
 def keyframe(data):
@@ -163,9 +179,15 @@ def delivery_hint(bridge):
 class Gateway:
     """One authenticated publisher and no queue of deferred sessions."""
     def __init__(self, root, address, peer, verifier, instance, *, lab, seconds, bridges, notes=False, port=None,
-                 media_cap=None, permitted=None):
+                 media_cap=None, permitted=None, direct=None):
         self.address = local_address(address, lab=lab)
         self.peer = local_address(peer, lab=lab)
+        self.direct_preflights = 0
+        self.direct = None
+        if direct is not None:
+            if lab or seconds is not None or not notes or direct in (address, peer):
+                raise ValueError("Direct path is only for a separate station peer")
+            self.direct = local_address(direct, lab=False)
         self.lab = lab
         if (not re.fullmatch("[0-9a-f]{64}", verifier) or instance.production == lab or
                 (seconds is None and (lab or not notes or media_cap is not None)) or
@@ -246,6 +268,9 @@ class Gateway:
             if self._worker.is_alive():
                 raise RuntimeError("Gateway did not stop")
 
+    def accepts(self, source):
+        return source == self.peer or self.direct is not None and source == self.direct
+
     def listen(self):
         while not self.stop.is_set() and time.monotonic() < self.until:
             try:
@@ -254,7 +279,7 @@ class Gateway:
                 continue
             except OSError:
                 break
-            if remote[0] != self.peer or self._worker and self._worker.is_alive():
+            if not self.accepts(remote[0]) or self._worker and self._worker.is_alive():
                 self.rejected += 1
                 raw.close()
                 continue
@@ -279,7 +304,15 @@ class Gateway:
                 stage = "authentication"
                 stream = resources.enter_context(conn.makefile("rb"))
                 incoming = authorize(conn, stream, self.lab, self._verifier, self.session, self.remaining)
+                if incoming is UPLOAD:
+                    deadline.cancel()
+                    deadline = threading.Timer(28, self.interrupt)
+                    deadline.start()
+                    discard_upload(conn, stream)
+                    return
                 if incoming is None:
+                    if self.direct and conn.getpeername()[0] == self.direct:
+                        self.direct_preflights += 1
                     self.preflights += 1
                     return
                 self.limit_publication()

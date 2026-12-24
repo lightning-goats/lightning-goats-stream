@@ -20,6 +20,7 @@ internal fun privateIp(host: String, loopback: Boolean): InetAddress {
 }
 
 internal enum class VideoRate(val kbps: Int, val label: String) {
+    LOW(1500, "1.5 Mbps"), TWO(2000, "2 Mbps"), MEDIUM(2500, "2.5 Mbps"),
     THREE(3000, "3 Mbps"), FOUR(4000, "4 Mbps"), FIVE(5000, "5 Mbps"), HIGH(6800, "6.8 Mbps");
 
     companion object {

@@ -277,7 +277,7 @@ class ProtocolTests(Private):
                  (8, 1, 0, b"\xaf\x01\x00"), (9, 1, 0, iframe), (9, 1, 34, delta)]
         self.assertEqual(len(list(packets(iter(valid)))), len(valid))
         from relay.rtmp import amf
-        for rate in (3000, 4000, 5000, 6800):
+        for rate in (1500, 2000, 2500, 3000, 4000, 5000, 6800):
             header = ENVELOPE + amf({**METADATA, "videodatarate": rate})
             stream = [(18, 1, 0, header)] + valid[1:]
             self.assertEqual(list(packets(iter(stream)))[0], (18, 0, header))

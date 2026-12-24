@@ -47,6 +47,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var sound: Button
     private lateinit var profileAction: Button
     private lateinit var live: Button
+    private lateinit var routeButton: Button
     private lateinit var bitrate: Button
     private lateinit var hold: Button
     private lateinit var unlink: Button
@@ -171,6 +172,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         exit = button("Exit") { requestExit() }
         panel.addView(buttons)
         extra = LinearLayout(this).apply { visibility = View.GONE }
+        routeButton = button("Use direct", extra) { relay.chooseRoute() }
         bitrate = button("Bitrate", extra) { relay.chooseRate() }
         hold = button("Hold broadcasts", extra) { toggleHold() }
         profileAction = button("Save camera", extra) { confirmProfile() }
@@ -228,6 +230,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val canBroadcast = saved && relay.paired && !managed && (idle || cameraInUse != null)
         live.visibility = if (canBroadcast || lab) View.VISIBLE else View.GONE
         live.isEnabled = (lab || !relay.held) && !relay.busy && !ending
+        routeButton.visibility = if (idle && relay.hasDirect && !fixtureControl) View.VISIBLE else View.GONE
+        routeButton.isEnabled = !relay.busy && transfer == null && (!relay.held || relay.direct)
+        routeButton.setText(if (relay.direct) R.string.use_home else R.string.use_direct)
         bitrate.text = getString(R.string.video_bitrate, relay.videoRate.label)
         bitrate.isEnabled = idle && !relay.busy && !fixtureControl && transfer == null
         hold.text = if (relay.held) "Release hold" else "Hold broadcasts"
@@ -244,7 +249,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         if (program == null) {
             signature.visibility = View.GONE
-            val mode = if (relay.held) "On hold" else if (relay.paired) "Relay paired" else "Relay unpaired"
+            val mode = if (relay.held) "On hold" else if (relay.paired) relay.pathLabel else "Relay unpaired"
             status.text = if (saved) "Camera ready   •   1080p + HTML   •   ${relay.videoRate.label}   •   " + mode + "   •   Off air"
                           else "No camera saved   •   Private test   •   Off air"
         }
@@ -258,7 +263,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (broadcasting) "\n" + lastStats.routeLabel() else ""
         }
         if (settings.visibility == View.VISIBLE) {
-            val pairing = if (relay.paired) "Relay paired" else "On the laptop, run tools/shield-poc pair-relay"
+            val pairing = if (relay.paired) relay.pathLabel else "On the laptop, run tools/shield-poc pair-relay"
             val mode = if (relay.held) "Broadcasts held" else "Manual start only"
             settings.text = getString(R.string.operator_settings,
                 if (program != null) lastStats.diagnostics() else pairing + "   •   " + mode, relay.videoRate.label)
@@ -478,6 +483,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     settings.visibility = View.GONE
                     extra.visibility = View.GONE
                     relay.cancel()
+                    relay.closeRoute()
                     refreshProfile()
                     if (lastStats.hasError()) status.text = lastStats.label(stopped = true)
                     start.requestFocus()
@@ -594,6 +600,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 start.requestFocus()
                 ok
             }
+            "uploadCheck" -> {
+                check(hasWindowFocus() && transfer == null)
+                relay.uploadCheck(request.getBoolean("direct"), request.getInt("kbps"), request.getBoolean("paced"))
+                ok
+            }
+            "directSetup" -> ok.put("publicKey", relay.provision(request.getJSONObject("profile")))
             "pairRelay" -> ok.put("ok", relay.pair(request, false))
             "pairTest" -> ok.put("ok", relay.pair(request, true))
             "testPreflight" -> ok.put("ok", relay.testPreflight())
@@ -617,6 +629,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     preview -> "surface"
                     sound -> "sound"
                     options -> "settings"
+                    routeButton -> "route"
                     hold -> "hold"
                     exit -> "exit"
                     else -> "other"
@@ -680,6 +693,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return super.onKeyDown(keyCode, event)
     }
 
+    @Deprecated("Activity result for the system VPN permission dialog")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 3193 && resultCode == RESULT_OK) handler.post { relay.checkDirect() }
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) { if (attached) program?.attach(holder.surface) }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (attached) program?.attach(holder.surface)
@@ -713,6 +732,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         releaseWifiHint()
         end()
         handler.removeCallbacks(tick)
+        relay.closeRoute()
         control?.close()
         super.onDestroy()
     }

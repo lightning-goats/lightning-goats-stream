@@ -7,7 +7,7 @@ The [preview release](https://github.com/lightning-goats/lightning-goats-stream/
 | On the remote | Result |
 |---|---|
 | OK during preview | Open the local controls. The focused button is orange. |
-| Settings → Bitrate | Before starting a preview, select 3, 4, 5 (default) or 6.8 Mbps of video for both destinations. |
+| Settings → Bitrate | Before starting a preview, select 1.5, 2, 2.5, 3, 4, 5 (default) or 6.8 Mbps of video for both destinations. |
 | Go live… | Check the displayed destinations and audio policy. Cancel has initial focus. Choose Start broadcast deliberately. |
 | Pause streaming or Play/Pause while sending | Disconnect both destinations. Keep the camera, HTML and local audio running. |
 | Resume… | Check the relay again and confirm a fresh send. A provider may treat the interruption as a new broadcast. |
@@ -16,7 +16,7 @@ The [preview release](https://github.com/lightning-goats/lightning-goats-stream/
 | Exit | Release camera and codecs, then return to the launcher. A fresh launch starts off air. |
 | Settings → Hold broadcasts | Block live starts across launches until a manual release. Private preview stays available. |
 
-The Shield reads a single RTSP/TCP stream, decodes it in hardware, composites the WebView and camera at a shared 30 Hz target and encodes a single 1920×1080 AVC program with AAC. The encrypted stream passes through HOME to LG1. A separate nginx process on LG1 forwards the same media to YouTube and zap.stream. HOME checks publisher activity and owns Nostr signing and publication. Fedora provides setup, test supervision and independent playback checks. No part of the broadcast needs a Fedora transcode or the OBS laptop.
+The Shield reads a single RTSP/TCP stream, decodes it in hardware, composites the WebView and camera at a shared 30 Hz target and encodes a single 1920×1080 AVC program with AAC. The Shield sends the encrypted stream [directly to LG1 over WireGuard or via HOME](docs/station.md#direct-lg1-and-home-fallback). A separate nginx process on LG1 forwards the same media to YouTube and zap.stream. HOME checks publisher activity and owns Nostr signing and publication. Fedora provides setup, test supervision and independent playback checks. No part of the broadcast needs a Fedora transcode or the OBS laptop.
 
 The [Shield and HOME vision plan](docs/vision-plan.md) covers private GPU benchmarks, goat recognition and safeguards for future name tags. Vision remains disabled.
 
