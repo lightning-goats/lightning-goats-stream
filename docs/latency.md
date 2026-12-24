@@ -73,3 +73,21 @@ The Shield reported 16 kHz mono camera audio while broadcasting with the TV mute
 The muted TV worker now blocks until a fresh monitor block arrives or shutdown interrupts the wait. With sound on, the timed wait still permits speaker shutdown when camera packets stop. A Fedora JVM test with a simulated AudioTrack accepting 1,024 bytes at a time measured 50 timed waits per muted second before and zero after. Both paths completed 20 unmute and mute cycles, accepted exactly 81,920 bytes and stopped cleanly.
 
 In the final Fedora microbenchmark, median interpolation and packing time across nine passes of 60 seconds of 16 kHz mono input went from 15.50 to 11.91 ms. Distinct stereo measured 15.65 and 15.92 ms. This is a small CPU saving in one routine, with no measured viewer latency change. The release test compares exact PCM bytes across five rates, channel transitions and drift corrections. Confirm real HDMI mute and resume, broadcast audio continuity and A/V sync on the Shield after installation.
+
+## V23 relay write batching
+
+On the live v22 session, 100 staggered samples over roughly 52 seconds showed median queue age 0 ms, p95 353 ms and maximum 428 ms. Eleven exceeded 200 ms. No sampled acknowledgment was overdue, but these snapshots cannot rule out short delays between observations. The target remained 4 Mbps. No additional missed program slots, late decoder releases or video repeats appeared during the sample. HTML repeated once.
+
+V23 keeps the first 2,360-byte write small to detect a blocked socket. When healthy, up to four subsequent chunks can share a TLS write if existing pacing credit already makes them due together. There is no wait to collect data. The pacing cap, credit allowance and adaptive thresholds are unchanged.
+
+A Fedora replay used the prior 1,914 encoded frame sizes and timestamps, scaled from 3 Mbps with 600 bytes added per frame, the 5,980 kbps pacing cap and a simulated sink. The number of calls into the sink changed as follows.
+
+| Modeled video rate | V22 calls | V23 calls | Reduction |
+| --- | ---: | ---: | ---: |
+| 3 Mbps | 11,711 | 9,563 | 18.3% |
+| 4 Mbps | 15,068 | 12,537 | 16.8% |
+| 5 Mbps | 18,419 | 15,947 | 13.4% |
+
+Total bytes and timing checksums matched. A separate unit test compares the scheduled time of every byte at five pacing rates. These results measure calls into the output stream. Actual network packet counts, CPU usage and end-to-end delay need a hardware comparison.
+
+The read-only counters include ceilingKbps, recoveryMs and recoveryDelayMs. The recovery reset counters distinguish a missing sample interval, overdue LG1 acknowledgment, high queue age, sustained burst and exhausted delay budget. Each counts an interrupted recovery attempt once. Connection changes, overflows and successful rate changes also clear progress and are separate from those five counters.

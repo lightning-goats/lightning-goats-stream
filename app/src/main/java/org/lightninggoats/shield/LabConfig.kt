@@ -155,12 +155,25 @@ internal class Stats {
     private fun recentReceipt() = data.optLong("receiptNs") > 0 &&
         System.nanoTime() - data.optLong("receiptNs") in 0..3_000_000_000L
 
+    // Keep the hot path numeric. Serialize recovery progress only on a status read.
+    private var recoveryMs = 0L
+    private var recoveryDelayMs = 0L
+    @Synchronized fun pressure(input: Pressure?, controller: AdaptiveRate) {
+        data.put("oldestMs", input?.ageMs ?: 0L)
+        data.put("ackOverdueMs", input?.ackOverdueMs ?: 0L)
+        recoveryMs = controller.recoveryMs
+        recoveryDelayMs = controller.recoveryDelayMs
+        controller.recoveryReset?.let { increment(it.counter) }
+    }
+
     @Synchronized fun mediaCounters() = listOf(
         "playoutLeadUs", "lateDecode", "repeats", "missed", "monitorDrops", "audioOverflow",
-        "targetVideoKbps", "rateChanges", "oldestMs", "ackOverdueMs", "publishOverflows",
+        "ceilingKbps", "targetVideoKbps", "rateChanges", "oldestMs", "ackOverdueMs", "publishOverflows",
         "publishRetries", "sentVideo", "sentVideoBytes", "sentAudio", "receipts", "swaps", "htmlFrames",
         "directRenderFrames", "rendered", "overlayLatches", "overlayRepeats"
-    ).joinToString(" ") { "$it=${data.optLong(it)}" }
+    ).joinToString(" ") { "$it=${data.optLong(it)}" } +
+        " recoveryMs=$recoveryMs recoveryDelayMs=$recoveryDelayMs " +
+        RecoveryReset.entries.joinToString(" ") { "${it.counter}=${data.optLong(it.counter)}" }
 
     @Synchronized fun diagnostics(): String {
         val elapsed = ((System.nanoTime() - data.optLong("startedNs")) / 1_000_000_000.0).coerceAtLeast(1.0)

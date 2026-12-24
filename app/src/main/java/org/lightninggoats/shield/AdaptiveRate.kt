@@ -14,10 +14,14 @@ internal class AdaptiveRate(private val ceiling: Int) {
     private var nextDrop = 0L
     private val recovery = RecoveryWindow()
     private var disabled = false
+    val recoveryMs get() = recovery.elapsedMs
+    val recoveryDelayMs get() = recovery.delayedMs
+    val recoveryReset get() = recovery.reason
 
     init { require(ceiling == 4000 || ceiling == 5000) }
 
     fun update(ms: Long, input: Pressure?, apply: (Int) -> Boolean) {
+        recovery.reason = null
         if (disabled) return
         if (input == null || input.connection !== connection) {
             recovery.reset()
@@ -51,27 +55,42 @@ internal class AdaptiveRate(private val ceiling: Int) {
     }
 }
 
+internal enum class RecoveryReset(val counter: String) {
+    GAP("recoveryGapResets"), ACK("recoveryAckResets"), QUEUE("recoveryQueueResets"),
+    BURST("recoveryBurstResets"), BUDGET("recoveryBudgetResets")
+}
+
 /** Allow brief local bursts for up to a quarter of each recovery interval.
  * Charge elapsed time to the previous sample, independent of encoder FPS. */
 private class RecoveryWindow {
     private var start: Long? = null
     private var previous = 0L
     private var burst: Long? = null
-    private var delayedMs = 0L
+    var delayedMs = 0L
+        private set
+    val elapsedMs get() = start?.let { previous - it } ?: 0L
+    var reason: RecoveryReset? = null
 
-    fun reset() {
+    fun reset(cause: RecoveryReset? = null) {
+        if (start != null) reason = cause
         start = null
         burst = null
         delayedMs = 0
     }
 
     fun ready(ms: Long, input: Pressure, windowMs: Long): Boolean {
-        if (start != null && ms - previous !in 0L..1000L) reset()
+        if (start != null && ms - previous !in 0L..1000L) reset(RecoveryReset.GAP)
         if (burst != null) delayedMs += ms - previous
         previous = ms
-        if (input.ackOverdueMs > 200 || input.ageMs >= 700 ||
-            ms - (burst ?: ms) >= 1000 || delayedMs > windowMs / 4) {
-            reset()
+        val cause = when {
+            input.ackOverdueMs > 200 -> RecoveryReset.ACK
+            input.ageMs >= 700 -> RecoveryReset.QUEUE
+            ms - (burst ?: ms) >= 1000 -> RecoveryReset.BURST
+            delayedMs > windowMs / 4 -> RecoveryReset.BUDGET
+            else -> null
+        }
+        if (cause != null) {
+            reset(cause)
             return false
         }
         if (input.ageMs > 200) {

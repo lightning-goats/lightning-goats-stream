@@ -165,6 +165,31 @@ class AdaptiveRateTest {
         }
     }
 
+    @Test fun recoveryCountersIdentifyEachBrokenWindowOnce() {
+        val rate = AdaptiveRate(5000)
+        val stats = Stats()
+        fun record(ms: Long, age: Long = 0, ack: Long = 0) {
+            val p = Pressure(session, age, 0, ack)
+            rate.update(ms, p) { fail(); false }
+            stats.pressure(p, rate)
+        }
+        record(0)
+        record(500, 300)
+        record(750)
+        assertTrue(stats.mediaCounters().contains("recoveryMs=750 recoveryDelayMs=250 "))
+        record(800, 250, 250)
+        record(850, 250, 250)
+        record(900)
+        record(950, 700)
+        record(1000)
+        record(2100)
+        record(2200, 300)
+        record(3200)
+        for (t in 3300L..65000L step 100) record(t, if (t % 1000 < 500) 0 else 400)
+        val counters = stats.mediaCounters().split(" ").associate { it.substringBefore("=") to it.substringAfter("=") }
+        RecoveryReset.entries.forEach { assertEquals(it.name, "1", counters[it.counter]) }
+    }
+
     @Test fun rejectedChangeDoesNotRetryOrClaimSuccess() {
         val rate = AdaptiveRate(4000)
         var attempts = 0

@@ -73,6 +73,50 @@ class RelayTest {
         assertEquals(16 * 2360 + 5 * 4720, output.size())
     }
 
+    @Test fun combineOnlyWritesDueAtTheSameInstant() {
+        for (kbps in listOf(1955, 3680, 4830, 5980, 8050)) {
+            fun send(split: Boolean): Pair<List<Long>, Int> {
+                var now = 0L
+                val schedule = mutableListOf<Long>()
+                var calls = 0
+                val output = object : ByteArrayOutputStream() {
+                    override fun write(data: ByteArray, off: Int, len: Int) {
+                        assertTrue(len <= 9440)
+                        repeat(len) { schedule.add(now) }
+                        calls++
+                        super.write(data, off, len)
+                    }
+                }
+                val expected = ByteArrayOutputStream()
+                val pacer = RelayPacer(output, kbps, { now }, { now += it })
+                val bytes = ByteArray(90000) { it.toByte() }
+                fun frame(size: Int, healthy: Boolean) {
+                    pacer.beginFrame(healthy)
+                    expected.write(bytes, 7, size)
+                    val stride = if (split) 2360 else size
+                    for (i in 0 until size step stride) pacer.write(bytes, 7 + i, minOf(stride, size - i))
+                    pacer.endFrame()
+                }
+                frame(200, true)
+                now += 90_000_000
+                frame(55001, true)
+                frame(6401, true)
+                now += 40_000_000
+                frame(8123, false)
+                now += 45_000_000
+                frame(5151, true)
+                now += 20_000_000
+                frame(5903, true)
+                assertArrayEquals(expected.toByteArray(), output.toByteArray())
+                return schedule to calls
+            }
+            val baseline = send(true)
+            val combined = send(false)
+            assertEquals(baseline.first, combined.first)
+            assertTrue(combined.second < baseline.second)
+        }
+    }
+
     @Test fun blockedSinkDiscardsCreditAcrossFrames() {
         var now = 0L
         var block = false

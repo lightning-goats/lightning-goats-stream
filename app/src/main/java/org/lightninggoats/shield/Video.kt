@@ -160,7 +160,6 @@ internal class VideoEncoder(
     private fun adjust(now: Long) {
         val controller = adaptive ?: return
         val pressure = publisher?.pressure(now)
-        stats.put("oldestMs", pressure?.ageMs ?: 0L)
         controller.update(now / 1_000_000L, pressure) { kbps ->
             // Stay on the last accepted setting if the hardware rejects a change.
             try {
@@ -175,9 +174,11 @@ internal class VideoEncoder(
                 false
             }
         }
+        stats.pressure(pressure, controller)
     }
 
     init {
+        stats.put("ceilingKbps", rate.ceiling)
         stats.put("adaptive", rate.adaptive)
         stats.put("targetVideoKbps", rate.kbps)
         val format = MediaFormat.createVideoFormat(AVC, WIDTH, HEIGHT).apply {

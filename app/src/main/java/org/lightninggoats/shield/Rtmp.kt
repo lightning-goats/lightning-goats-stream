@@ -22,6 +22,7 @@ internal class RelayPacer(
     private val clock: () -> Long = System::nanoTime,
     private val sleep: (Long) -> Unit = { TimeUnit.NANOSECONDS.sleep(it) }
 ) : OutputStream() {
+    private val chunkNs = 2360L * 8_000_000L / kbps
     private var next: Long? = null
     private val maxCreditNs = 32768L * 8_000_000L / kbps
     private var creditNs = 0L
@@ -56,13 +57,23 @@ internal class RelayPacer(
     override fun write(data: ByteArray, off: Int, len: Int) {
         var sent = 0
         while (sent < len) {
-            // Two TCP segments per TLS record on the 1280-byte tunnel.
-            val count = minOf(2360, len - sent)
+            // Keep the first write small so a blocked sink cancels credit.
+            // Combine only chunks already due together. Preserve each chunk's
+            // integer rounding and never wait for additional bytes to arrive.
+            val remaining = len - sent
+            var count = minOf(2360, remaining)
+            var duration = if (count == 2360) chunkNs else count * 8_000_000L / kbps
+            if (sent > 0 && healthyFrame) {
+                while (count < remaining && count < 4 * 2360 && creditNs >= duration) {
+                    val extra = minOf(2360, remaining - count)
+                    count += extra
+                    duration += if (extra == 2360) chunkNs else extra * 8_000_000L / kbps
+                }
+            }
             val delay = next?.minus(clock()) ?: 0L
             if (delay > 0) sleep(delay)
             val now = clock()
             // Allow one millisecond of scheduler jitter without accumulating drift.
-            val duration = count * 8_000_000L / kbps
             val used = minOf(creditNs, duration)
             creditNs -= used
             next = ((next ?: now).takeIf { now - it <= 1_000_000L } ?: now) + duration - used
@@ -429,7 +440,6 @@ internal class Publisher(
         val link = connection ?: return null
         if (!accepting) return null
         val overdue = link.overdueMs(now)
-        stats.put("ackOverdueMs", overdue)
         return Pressure(link, maxOf(packets.oldestMs(now), overdue), overflows.get(), overdue)
     }
     private val active = AtomicBoolean(true)
