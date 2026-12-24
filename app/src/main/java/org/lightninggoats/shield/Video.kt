@@ -76,6 +76,7 @@ internal class VideoDecoder(
 
     fun input(unit: AccessUnit) {
         if (!frames.offer(unit)) {
+            unit.release()
             stats.increment("decoderOverflow")
             error("Video queue full")
         }
@@ -93,12 +94,18 @@ internal class VideoDecoder(
     private fun queue() {
         while (active.get()) {
             val unit = frames.poll(100, TimeUnit.MILLISECONDS) ?: continue
-            while (active.get()) {
-                val index = codec.dequeueInputBuffer(10000)
-                if (index < 0) continue
-                codec.getInputBuffer(index)!!.apply { clear(); put(unit.bytes) }
-                codec.queueInputBuffer(index, 0, unit.bytes.size, unit.ptsUs, 0)
-                break
+            try {
+                while (active.get()) {
+                    val index = codec.dequeueInputBuffer(10000)
+                    if (index < 0) continue
+                    val input = checkNotNull(codec.getInputBuffer(index))
+                    input.clear()
+                    unit.copyTo(input)
+                    codec.queueInputBuffer(index, 0, unit.size, unit.ptsUs, 0)
+                    break
+                }
+            } finally {
+                unit.release()
             }
         }
     }
@@ -136,7 +143,7 @@ internal class VideoDecoder(
         drain.join(1200)
         runCatching { codec.stop() }
         codec.release()
-        frames.clear()
+        while (true) (frames.poll() ?: break).release()
     }
 }
 

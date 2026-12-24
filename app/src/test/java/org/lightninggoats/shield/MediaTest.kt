@@ -141,6 +141,85 @@ class MediaTest {
         }
     }
 
+    @Test fun delayedDecoderKeepsItsFramesDuringPoolExhaustionAndReuse() {
+        val units = ArrayDeque<AccessUnit>()
+        val reader = RtpReader(parseSdp(sdp).first(), Timeline(), Stats()) { units.addLast(it) }
+        reader.time.reset(0, 0)
+        val dst = ByteBuffer.allocateDirect(64)
+        fun consume(n: Int) {
+            val unit = units.removeFirst()
+            assertEquals(n * 1_000_000L / 30, unit.ptsUs)
+            val want = START_CODE + byteArrayOf(0x65, n.toByte()) + ByteArray(n % 25) { 55 }
+            assertEquals(want.size, unit.size)
+            dst.clear()
+            unit.copyTo(dst)
+            assertEquals(want.size, dst.position())
+            dst.flip()
+            assertArrayEquals(want, ByteArray(dst.remaining()).also { dst.get(it) })
+            unit.release()
+            unit.release()
+            assertThrows(IllegalStateException::class.java) { unit.copyTo(dst) }
+        }
+        repeat(100) { n ->
+            reader.feed(packet(n, n * 3000, 0x65, n) + ByteArray(n % 25) { 55 })
+            if (n % 10 == 9) for (i in n - 9..n) consume(i)
+        }
+    }
+
+    @Test fun concurrentDecoderSeesOnlyItsOwnSequenceAndPayload() {
+        val queue = java.util.concurrent.ArrayBlockingQueue<AccessUnit>(24)
+        val reader = RtpReader(parseSdp(sdp).first(), Timeline(), Stats()) {
+            check(queue.offer(it, 5, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        reader.time.reset(0, 0)
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val decoder = worker.submit {
+                val dst = ByteBuffer.allocateDirect(1024)
+                repeat(2000) { n ->
+                    val unit = queue.take()
+                    dst.clear()
+                    unit.copyTo(dst)
+                    unit.release()
+                    dst.flip()
+                    assertEquals(n * 1_000_000L / 30, unit.ptsUs)
+                    assertEquals(1, dst.int)
+                    assertEquals(0x65.toByte(), dst.get())
+                    assertEquals(n, dst.int)
+                    assertEquals(n % 997, dst.remaining())
+                    while (dst.hasRemaining()) assertEquals(n.toByte(), dst.get())
+                }
+            }
+            repeat(2000) { n ->
+                val payload = ByteBuffer.allocate(4 + n % 997).putInt(n)
+                while (payload.hasRemaining()) payload.put(n.toByte())
+                reader.feed(packet(n, n * 3000, 0x65) + payload.array())
+            }
+            decoder.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    @Test fun oversizedFragmentedFrameAndNextSmallFrameAreIndependent() {
+        val units = mutableListOf<AccessUnit>()
+        val reader = RtpReader(parseSdp(sdp).first(), Timeline(), Stats()) { units += it }
+        reader.time.reset(-1500, 0)
+        repeat(10) { n ->
+            val flags = when (n) { 0 -> 0x85; 9 -> 0x45; else -> 5 }
+            reader.feed(packet(n, -1500, 0x7c, flags, marker = n == 9) + ByteArray(60000) { n.toByte() })
+        }
+        reader.feed(packet(10, 1500, 0x41, 5))
+        assertEquals(2, units.size)
+        assertEquals(600005, units.first().size)
+        val data = units.first().bytes
+        assertEquals(600005, data.size)
+        for (i in 0..9) assertEquals(i.toByte(), data[5 + i * 60000])
+        assertEquals(33333L, units.last().ptsUs)
+        assertArrayEquals(START_CODE + byteArrayOf(0x41, 5), units.last().bytes)
+        units.forEach { it.release() }
+    }
+
     @Test fun h264FragmentationSequenceWrapAndRecovery() {
         val units = mutableListOf<AccessUnit>()
         val reader = RtpReader(parseSdp(sdp).first(), Timeline(), Stats()) { units += it }

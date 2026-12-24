@@ -1,7 +1,9 @@
 package org.lightninggoats.shield
 
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.util.Base64
+import java.util.concurrent.ArrayBlockingQueue
 
 internal val START_CODE = byteArrayOf(0, 0, 0, 1)
 internal fun ByteArray.u8(index: Int) = get(index).toInt() and 255
@@ -73,7 +75,56 @@ internal fun parseSdp(text: String): List<InputTrack> {
     return result.sortedByDescending { it.video }
 }
 
-internal class AccessUnit(val ptsUs: Long, val bytes: ByteArray, val key: Boolean = false)
+/** An assembled frame has one owner, passed from RTP to the codec input thread. */
+internal class AccessUnit(
+    val ptsUs: Long, data: ByteArray, val key: Boolean = false,
+    val size: Int = data.size, private val recycle: ArrayBlockingQueue<ByteArray>? = null
+) {
+    private var storage: ByteArray? = data
+
+    // Audio uses exact-size arrays. Never expose a reusable video array.
+    val bytes: ByteArray get() {
+        val src = checkNotNull(storage)
+        return if (recycle == null && size == src.size) src else src.copyOf(size)
+    }
+
+    fun copyTo(buffer: ByteBuffer) {
+        buffer.put(checkNotNull(storage), 0, size)
+    }
+
+    fun release() {
+        val src = storage ?: return
+        storage = null
+        recycle?.offer(src)
+    }
+}
+
+/** Keep at most four working arrays per video track, including the writer.
+ * Fall back to an exact-size copy on decoder backlog. Never wait for a return. */
+private class VideoAssembly(video: Boolean) : ByteArrayOutputStream(if (video) 32768 else 0) {
+    private val free = ArrayBlockingQueue<ByteArray>(3)
+    init { if (video) repeat(3) { free.add(ByteArray(32768)) } }
+
+    fun finish(pts: Long, key: Boolean): AccessUnit {
+        if (buf.size > 512 * 1024) {
+            val large = AccessUnit(pts, buf, key, count)
+            buf = ByteArray(32768)
+            count = 0
+            return large
+        }
+        val next = free.poll() ?: return AccessUnit(pts, toByteArray(), key)
+        val unit = AccessUnit(pts, buf, key, count, free)
+        buf = next
+        count = 0
+        return unit
+    }
+
+    fun matches(config: ByteArray): Boolean {
+        if (config.size != count) return false
+        for (i in config.indices) if (config[i] != buf[i]) return false
+        return true
+    }
+}
 
 /** Convert RTP clock ticks using signed modulo-32 deltas. Reset on a new PLAY. */
 internal class RtpTime(private val rate: Int) {
@@ -103,9 +154,10 @@ internal class RtpReader(
 ) {
     val time = RtpTime(track.rate)
     private var previousSeq = -1
-    private var previousStamp: Int? = null
+    private var previousStamp = 0
+    private var framePts = 0L
     private var lastPts = -1L
-    private val frame = ByteArrayOutputStream(128 * 1024)
+    private val frame = VideoAssembly(track.video)
     private var key = false
     private var fragmented = false
     private var waitingKey = true
@@ -123,9 +175,15 @@ internal class RtpReader(
             stats.increment("rtpGaps")
             discard()
         }
+        val first = previousSeq == -1
         previousSeq = seq
-        clock.start()
-        val pts = time.time(stamp, clock.inputEpochUs())
+        if (first) clock.start()
+        // Fragments of a picture share a timestamp. Map it once, while still
+        // checking sequence numbers and packet headers on every fragment.
+        if (first || stamp != previousStamp || !track.video) {
+            framePts = time.time(stamp, clock.inputEpochUs())
+        }
+        val pts = framePts
         if (!track.video) {
             if (track.aac) aac(data, pos, end, pts)
             else deliver(AccessUnit(pts, data.copyOfRange(pos, end)))
@@ -135,9 +193,7 @@ internal class RtpReader(
             // INSTAR repeats the SDP SPS and PPS as unmarked packets with
             // separate timestamps just before an IDR. A byte-for-byte copy of
             // decoder configuration is not a partially received picture.
-            if (!fragmented && frame.size() <= 4096 && track.config.any {
-                    it.size == frame.size() && it.contentEquals(frame.toByteArray())
-                }) {
+            if (!fragmented && frame.size() <= 4096 && track.config.any { frame.matches(it) }) {
                 stats.increment("repeatedConfig")
                 frame.reset()
                 key = false
@@ -190,7 +246,7 @@ internal class RtpReader(
                 lastPts = pts
                 stats.increment("source")
                 stats.trace { "i,$pts,${if (key) 1 else 0},${System.nanoTime()}" }
-                deliver(AccessUnit(pts, frame.toByteArray(), key))
+                deliver(frame.finish(pts, key))
             }
             frame.reset()
             key = false
