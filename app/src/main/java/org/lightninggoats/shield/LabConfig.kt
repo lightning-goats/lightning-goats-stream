@@ -153,6 +153,11 @@ internal class Stats {
     private fun recentReceipt() = data.optLong("receiptNs") > 0 &&
         System.nanoTime() - data.optLong("receiptNs") in 0..3_000_000_000L
 
+    @Synchronized fun mediaCounters() = listOf(
+        "targetVideoKbps", "rateChanges", "oldestMs", "ackOverdueMs", "publishOverflows",
+        "publishRetries", "sentVideo", "sentVideoBytes", "sentAudio", "receipts", "swaps", "htmlFrames"
+    ).joinToString(" ") { "$it=${data.optLong(it)}" }
+
     @Synchronized fun diagnostics(): String {
         val elapsed = ((System.nanoTime() - data.optLong("startedNs")) / 1_000_000_000.0).coerceAtLeast(1.0)
         fun fps(key: String) = String.format(java.util.Locale.ROOT, "%.1f", data.optLong(key) / elapsed)

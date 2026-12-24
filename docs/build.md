@@ -26,7 +26,26 @@ adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb -s "$ANDROID_SERIAL" shell am start -W -n org.lightninggoats.shield.poc/org.lightninggoats.shield.MainActivity
 ```
 
-Gradle signs with the local Android debug key. Preserve it in the normal user account to keep update compatibility. A build made with another key has a different checksum and cannot update this APK in place. Do not put keys or signing settings into this checkout. The build has no production signing, service deployment or publishing step. `./gradlew assembleRelease` builds an unsigned variant for future operator review. The ADB control socket is disabled when the package is not debuggable. A release is outside this gate.
+## Private Shield update
+
+The lab build uses the local Android debug key. Preserve it outside the checkout. The private station uses that same signing identity for in-place updates. This keeps the application ID and data intact. Keep these APKs private. A public distribution would need a separate signing plan.
+
+To stage a non-debuggable update, use the previously installed, verified APK as the certificate reference. For the v16 to v17 update run
+
+```sh
+export JAVA_HOME="$PWD/.private/tools/jdk-17.0.21.1+2"
+tools/stage-private-release app/build/outputs/apk/debug/app-debug.apk
+```
+
+The script runs offline release assembly, unit tests and lint. It signs locally using the existing standard SDK debug keystore, verifies the signing certificate, API 30 signature, alignment, application ID and debug flag, and writes the APK and checksum under `app/build/distributions`. It never installs or publishes. Preserve the verified reference before cleaning build outputs. For future builds pass the last installed private APK.
+
+Only update off air with explicit deployment approval. Use an in-place `adb install -r` on the selected Shield. Never uninstall for a signature mismatch. Check pairing, saved camera, HOME route and preview before starting another broadcast. The release disables the lab control socket, including enrollment and synthetic exercises. If re-enrollment is needed, plan a same-key maintenance build with an equal or higher version code. Avoid the debug installer on a production Shield.
+
+For read-only counters with the Activity open, run
+
+```sh
+adb -s "$ANDROID_SERIAL" shell dumpsys activity org.lightninggoats.shield.poc/org.lightninggoats.shield.MainActivity | grep 'LG '
+```
 
 ## New workstation
 

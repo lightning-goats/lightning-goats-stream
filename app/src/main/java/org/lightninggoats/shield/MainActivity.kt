@@ -587,6 +587,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         presentStatus()
     }
 
+    // Shell diagnostics remain read-only on release builds. Never dump the view tree.
+    override fun dump(prefix: String, fd: java.io.FileDescriptor?, writer: java.io.PrintWriter,
+                      args: Array<out String>?) {
+        writer.println("${prefix}LG running=${program != null} streaming=${program?.streaming == true} " +
+            "paused=${program?.paused == true} paired=${relay.paired} cameraSaved=${vault.exists} " +
+            "preview=${attached && screen.holder.surface.isValid}")
+        writer.println("${prefix}LG " + lastStats.mediaCounters())
+    }
+
     private fun command(request: JSONObject): JSONObject {
         val ok = JSONObject().put("ok", true)
         return try { when (request.getString("cmd")) {

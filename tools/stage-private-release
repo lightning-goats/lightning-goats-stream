@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Local station only. Keep its original Android development signing identity.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+reference=${1:?Supply the path to the trusted, previously installed APK}
+sdk="${ANDROID_HOME:-$PWD/.private/sdk}/build-tools/34.0.0"
+key="$HOME/.android/debug.keystore"
+[[ -f "$key" && -f "$reference" ]]
+cert() {
+    "$sdk/apksigner" verify --print-certs "$1" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}'
+}
+expected=$(cert "$reference")
+[[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+./gradlew --offline assembleRelease testReleaseUnitTest lintRelease
+out=app/build/distributions
+mkdir -p "$out"
+scratch=$(mktemp -d "$out/.sign.XXXXXXXX")
+trap 'rm -f "$scratch/update.apk"; rmdir "$scratch"' EXIT
+candidate="$scratch/update.apk"
+# Standard SDK debug keystore convention. Never supply a real password here.
+printf '%s\n' android | "$sdk/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey \
+    --ks-pass stdin --v4-signing-enabled false --out "$candidate" \
+    app/build/outputs/apk/release/app-release-unsigned.apk
+[[ "$(cert "$candidate")" == "$expected" ]]
+"$sdk/apksigner" verify --verbose --min-sdk-version 30 --max-sdk-version 30 "$candidate"
+"$sdk/zipalign" -c 4 "$candidate"
+manifest=$("$sdk/aapt" dump badging "$candidate")
+[[ "$manifest" != *application-debuggable* ]]
+[[ "$manifest" =~ ^package:\ name=\'org\.lightninggoats\.shield\.poc\'\ versionCode=\'([0-9]+)\' ]]
+name="lightning-goats-stream-v${BASH_REMATCH[1]}-private-release.apk"
+mv "$candidate" "$out/$name"
+(cd "$out" && sha256sum "$name" > "$name.sha256" && sha256sum -c "$name.sha256")

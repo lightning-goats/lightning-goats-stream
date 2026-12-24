@@ -2,7 +2,7 @@ package org.lightninggoats.shield
 
 /** Sampled on the encoder thread. The first observation of a new connection
  * starts a fresh recovery interval, even after a long pause. */
-internal data class Pressure(val connection: Any, val ageMs: Long, val overflows: Int)
+internal data class Pressure(val connection: Any, val ageMs: Long, val overflows: Int, val ackOverdueMs: Long = 0)
 
 internal class AdaptiveRate(private val ceiling: Int) {
     private val steps = listOf(2500, 3000, 3500, 4000, 5000)
@@ -13,6 +13,7 @@ internal class AdaptiveRate(private val ceiling: Int) {
     private var cleanSince: Long? = null
     private var busySince: Long? = null
     private var nextDrop = 0L
+    private val boost = BoostWindow()
     private var disabled = false
 
     init { require(ceiling == 4000 || ceiling == 5000) }
@@ -20,6 +21,7 @@ internal class AdaptiveRate(private val ceiling: Int) {
     fun update(ms: Long, input: Pressure?, apply: (Int) -> Boolean) {
         if (disabled) return
         if (input == null || input.connection !== connection) {
+            boost.reset()
             connection = input?.connection
             overflows = input?.overflows ?: 0
             busySince = null
@@ -31,10 +33,11 @@ internal class AdaptiveRate(private val ceiling: Int) {
         val age = input.ageMs
         if (age >= 700) busySince = busySince ?: ms else busySince = null
         if (age <= 200 && !lost) cleanSince = cleanSince ?: ms else cleanSince = null
+        val promote = target == 4000 && ceiling == 5000 && !lost && boost.ready(ms, input)
         val next = when {
             lost || age >= 2400 -> 0
             ms >= nextDrop && (age >= 1300 || ms - (busySince ?: ms) >= 500) -> maxOf(0, index - 1)
-            target < ceiling && ms - (cleanSince ?: ms) >= (if (target == 4000) 120000 else 30000) -> index + 1
+            promote || (target < 4000 && ms - (cleanSince ?: ms) >= 30000) -> index + 1
             else -> index
         }
         if (next == index) return
@@ -42,10 +45,44 @@ internal class AdaptiveRate(private val ceiling: Int) {
             disabled = true
             return
         }
+        boost.reset()
         index = next
         nextDrop = ms + 1500
         busySince = null
         cleanSince = null
+    }
+}
+
+/** Only the optional 4 -> 5 step tolerates local keyframe bursts.
+ * Charge elapsed time to the previous sample, independent of encoder FPS. */
+private class BoostWindow {
+    private var start: Long? = null
+    private var previous = 0L
+    private var burst: Long? = null
+    private var delayedMs = 0L
+
+    fun reset() {
+        start = null
+        burst = null
+        delayedMs = 0
+    }
+
+    fun ready(ms: Long, input: Pressure): Boolean {
+        if (start != null && ms - previous !in 0L..1000L) reset()
+        if (burst != null) delayedMs += ms - previous
+        previous = ms
+        if (input.ackOverdueMs > 200 || input.ageMs >= 700 ||
+            ms - (burst ?: ms) >= 1000 || delayedMs > 30000) {
+            reset()
+            return false
+        }
+        if (input.ageMs > 200) {
+            if (start != null && burst == null) burst = ms
+            return false
+        }
+        burst = null
+        val since = start ?: ms.also { start = it }
+        return ms - since >= 120000
     }
 }
 

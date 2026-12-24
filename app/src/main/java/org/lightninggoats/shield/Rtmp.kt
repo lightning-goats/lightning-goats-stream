@@ -370,7 +370,7 @@ internal class Publisher(
         if (!accepting) return null
         val overdue = link.overdueMs(now)
         stats.put("ackOverdueMs", overdue)
-        return Pressure(link, maxOf(packets.oldestMs(now), overdue), overflows.get())
+        return Pressure(link, maxOf(packets.oldestMs(now), overdue), overflows.get(), overdue)
     }
     private val active = AtomicBoolean(true)
     @Volatile private var accepting = false

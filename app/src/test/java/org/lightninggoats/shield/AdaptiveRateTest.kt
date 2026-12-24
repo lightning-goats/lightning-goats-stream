@@ -55,16 +55,40 @@ class AdaptiveRateTest {
         assertEquals(4000, rate.sample(300000, 0, 1))
     }
 
-    @Test fun boostNeedsTwoCleanMinutesOnOneConnection() {
+    @Test fun boostAllowsBriefLocalBurstsAndWaitsForDrain() {
+        val rate = AdaptiveRate(5000)
+        for (t in 0L..120000L step 100) {
+            val burst = t % 2000 in 100L..400L || t == 120000L
+            assertEquals(4000, rate.sample(t, if (burst) 548 else 10))
+        }
+        assertEquals(5000, rate.sample(120100, 10))
+        assertEquals(4000, rate.sample(121600, 1500))
+        assertEquals(2500, rate.sample(121700, 0, 1))
+    }
+
+    @Test fun frequentOrSustainedPressureBlocksBoost() {
+        for (width in listOf(600, 1100)) {
+            val rate = AdaptiveRate(5000)
+            val period = if (width == 600) 2000 else 10000
+            for (t in 0L..240000L step 100) {
+                val busy = t % period in 100L..width.toLong()
+                assertEquals(4000, rate.sample(t, if (busy) 300 else 0))
+            }
+        }
+    }
+
+    @Test fun boostRequiresContinuousEvidenceAndTimelyReceipts() {
+        for (fault in listOf(null, Pressure(Any(), 0, 0), Pressure(session, 700, 0),
+                Pressure(session, 250, 0, 250))) {
+            val rate = AdaptiveRate(5000)
+            for (t in 0L..119900L step 100) rate.sample(t, 0)
+            rate.update(120000, fault) { fail(); false }
+            for (t in 120100L..240000L step 100) assertEquals(4000, rate.sample(t, 0))
+            assertEquals(5000, rate.sample(240100, 0))
+        }
         val rate = AdaptiveRate(5000)
         rate.sample(0, 0)
-        rate.update(119999, null) { fail(); false }
-        rate.sample(120000, 0)
-        rate.sample(200000, 250)
-        rate.sample(200100, 100)
-        assertEquals(4000, rate.sample(320099, 100))
-        assertEquals(5000, rate.sample(320100, 100))
-        assertEquals(4000, rate.sample(321600, 1500))
+        assertEquals(4000, rate.sample(120000, 0))
     }
 
     @Test fun rejectedChangeDoesNotRetryOrClaimSuccess() {
