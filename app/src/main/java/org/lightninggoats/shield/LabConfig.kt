@@ -158,7 +158,8 @@ internal class Stats {
     @Synchronized fun mediaCounters() = listOf(
         "playoutLeadUs", "lateDecode", "repeats", "missed", "monitorDrops", "audioOverflow",
         "targetVideoKbps", "rateChanges", "oldestMs", "ackOverdueMs", "publishOverflows",
-        "publishRetries", "sentVideo", "sentVideoBytes", "sentAudio", "receipts", "swaps", "htmlFrames"
+        "publishRetries", "sentVideo", "sentVideoBytes", "sentAudio", "receipts", "swaps", "htmlFrames",
+        "directRenderFrames", "rendered", "overlayLatches", "overlayRepeats"
     ).joinToString(" ") { "$it=${data.optLong(it)}" }
 
     @Synchronized fun diagnostics(): String {

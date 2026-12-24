@@ -35,7 +35,7 @@ private fun shader(type: Int, text: String): Int {
     return id
 }
 
-internal class Quad(fragment: String = BLIT) {
+internal class Quad(fragment: String = BLIT, vertex: String = VERTEX) {
     val program = glCreateProgram()
     private val position: Int
     private val uv: Int
@@ -46,7 +46,7 @@ internal class Quad(fragment: String = BLIT) {
     }
 
     init {
-        val vs = shader(GL_VERTEX_SHADER, VERTEX)
+        val vs = shader(GL_VERTEX_SHADER, vertex)
         val fs = shader(GL_FRAGMENT_SHADER, fragment)
         glAttachShader(program, vs)
         glAttachShader(program, fs)

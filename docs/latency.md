@@ -45,3 +45,15 @@ One RTMP writer now reuses one media buffer for video and audio. Only its curren
 A Fedora JVM replay generated 1,914 synthetic single-NAL video packets using the recorded frame sizes. All payloads matched a reconstruction of the previous packing path. After warming the buffer, the old packing loop allocated about 72 MB per pass and the new loop less than 2 KB, as measured by the JVM thread allocation counter. These figures exclude the encoder, input packet allocation, network writes and Android runtime overhead.
 
 A separate simulation repeated the recorded timing sequence five times. It scaled the frame lengths in proportion to target bitrate from 3 Mbps and added 600 bytes per frame. With prompt receipts the compiled controller reached 3.5 Mbps at 30 seconds, 4 at 60 seconds and 5 at 180 seconds under the higher ceiling. Injecting 900 ms of overdue acknowledgments for one second at 205 seconds caused a one-step reduction at both ceilings. A deterministic 210-second case in AdaptiveRateTest exercises this interaction without private data. Keep the existing thresholds until hardware tests measure actual queue delay and throughput. The replay cannot predict Wi-Fi or provider performance.
+
+## V20 rendering
+
+The HTML compositor now calculates the two affine texture transforms and aspect correction at the four vertices. It interpolates the coordinates in high precision. Camera sampling, premultiplied alpha, aspect bars, program resolution, clocks and HTML cadence are unchanged.
+
+When the encoder is active and there is no TV surface, the compositor draws directly into the encoder surface. This skips one full 1080p texture copy per encoded frame. With the preview attached, a shared frame still feeds both consumers. TV power alone may leave the Android surface attached. Use the **Detach preview** control to explicitly exercise this path. The TV can rejoin on the next frame without restarting the encoder.
+
+A Fedora off-screen OpenGL ES test used Mesa llvmpipe, two external textures and 1920 × 1080 synthetic patterns. It compared both v20 paths with v19. Direct rendering matched all channels exactly with the overlay hidden, visible, letterboxed and pillarboxed. A fractional crop differed by one level in 133 of 8,294,400 channels. The shared path also stayed within one level in all five cases.
+
+Each of four rounds timed 45 frames per path in rotating order, waiting for the renderer after each frame. Median round means were 6.16 ms for v19, 5.78 ms for v20 with the shared frame and 3.41 ms for direct rendering. These software timings exclude WebView painting, video codecs, TV window swaps and networking. They cannot predict Tegra GPU timing or viewer delay.
+
+On the Shield, compare the numeric counters from the build guide while attached, detached and reattached. Check that directRenderFrames advances only while detached and encoding, that sentVideo and overlayLatches continue at the program rate, and that swaps resume on reattachment. Check the received picture for orientation, aspect ratio and overlay alignment across the transition.

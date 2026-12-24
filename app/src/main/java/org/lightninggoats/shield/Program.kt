@@ -232,17 +232,24 @@ internal class Program(
                 val stamp = sourceTexture.timestamp
                 if (previousStamp == stamp) stats.increment("repeats")
                 previousStamp = stamp
-                val frame = tv.acquire()
-                frame.begin()
+                val encoding = encoded != EGL_NO_SURFACE && (config.localMux || publisher?.sending == true)
+                // With no TV consumer, render straight into the current encoder
+                // surface. Reattach resumes sharing at the next frame boundary.
+                val direct = encoding && surface.get() == null
+                val frame = if (direct) null else tv.acquire()
+                if (frame != null) frame.begin() else glBindFramebuffer(GL_FRAMEBUFFER, 0)
                 scene.draw(image, matrix, slot, aspect)
-                glBindFramebuffer(GL_FRAMEBUFFER, 0)
-                if (encoded != EGL_NO_SURFACE && (config.localMux || publisher?.sending == true)) {
-                    glViewport(0, 0, WIDTH, HEIGHT)
-                    blit.draw(frame.texture)
+                if (frame != null) glBindFramebuffer(GL_FRAMEBUFFER, 0)
+                if (encoding) {
+                    if (frame != null) {
+                        glViewport(0, 0, WIDTH, HEIGHT)
+                        blit.draw(frame.texture)
+                    }
                     check(EGLExt.eglPresentationTimeANDROID(egl.display, encoded, timeline.stamp(slot)))
                     check(eglSwapBuffers(egl.display, encoded))
+                    if (direct) stats.increment("directRenderFrames")
                 }
-                tv.submit(frame, slot)
+                if (frame != null) tv.submit(frame, slot)
                 stats.increment("rendered")
                 stats.trace { "r,$slot,$stamp,$wake,${System.nanoTime()}" }
                 if (slot % 150 == 0L) {
