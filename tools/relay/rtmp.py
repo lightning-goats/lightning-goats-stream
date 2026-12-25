@@ -49,8 +49,11 @@ def decode(stream, depth=0):
     raise ValueError("AMF type")
 
 
-def send(conn, kind, body, stream_id=0):
-    head = b"\x03\x00\x00\x00" + len(body).to_bytes(3) + bytes([kind]) + stream_id.to_bytes(4, "little")
+def send(conn, kind, body, stream_id=0, *, timestamp=0):
+    if not 0 <= timestamp < 0xffffff:
+        raise ValueError("Expected short control timestamp")
+    head = (b"\x03" + timestamp.to_bytes(3) + len(body).to_bytes(3) +
+            bytes([kind]) + stream_id.to_bytes(4, "little"))
     conn.sendall(head + b"\xc3".join(body[i:i + 128] for i in range(0, len(body), 128)))
 
 

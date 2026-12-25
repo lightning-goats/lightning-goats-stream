@@ -10,6 +10,7 @@ import time
 
 from .egress import Bridge
 from .ingress import Gateway
+from .history import History
 from .nginx import Instance
 from .routes import Routes
 from .security import load_json, store_private
@@ -57,6 +58,7 @@ def run_relay(root, module, local, peer, seconds, notes, *, keep=lambda: True):
         relay = stack.enter_context(Instance(session, module, pushes, production=True))
         gateway = stack.enter_context(Gateway(root, local, peer, client["sha256"], relay,
                                                lab=False, seconds=seconds, bridges=bridges, notes=notes, permitted=permitted,
+                                               grace=60 if seconds is None and not pending else 0,
                                                direct=direct_peer(root, local, peer) if seconds is None else None))
         if notes:
             def signal():
@@ -67,6 +69,7 @@ def run_relay(root, module, local, peer, seconds, notes, *, keep=lambda: True):
         print("Private LG1 ingress ready. Waiting for physical confirmation on the Shield.", flush=True)
         previous = None
         first = stable = None
+        history = History(root) if seconds is None else None
         while time.monotonic() < gateway.until and keep():
             now = time.monotonic()
             if not gateway._server.is_alive() or relay.process.poll() is not None or (notes and not monitor.thread.is_alive()):
@@ -93,9 +96,17 @@ def run_relay(root, module, local, peer, seconds, notes, *, keep=lambda: True):
                         routes.discard()
                     raise RuntimeError("Candidate did not connect. Retained the previous accepted routes.")
             state = {"armed": True, "publisher": gateway.ready.is_set(), "pending": pending,
+                     "reconnecting": gateway.continuity.holding.is_set(),
+                     "holds": gateway.continuity.holds, "resumes": gateway.continuity.resumes,
                      "direct_available": gateway.direct is not None, "direct_checks": gateway.direct_preflights,
                      "notes_permitted": notes and not pending,
                      "outputs": {name: bridge.health() for name, bridge in bridges.items()}}
+            if history is not None:
+                try:
+                    history.sample(gateway, state["outputs"], now, time.time())
+                except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                    # A damaged optional history must never interrupt forwarding.
+                    state["history_error"] = True
             store_private(root / "health.json", dict(state, observed_at=int(time.time())))
             short = (state["publisher"], pending, tuple(b.publishing for b in bridges.values()))
             if short != previous:

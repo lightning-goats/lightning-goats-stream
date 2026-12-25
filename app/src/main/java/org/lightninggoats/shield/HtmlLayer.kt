@@ -53,12 +53,12 @@ internal class HtmlLayer(
     }
     private val output = Surface(source)
     private var browser: WebView? = null
+    @Volatile private var paintedAt = 0L
     private var latched = 0L
-    @Volatile private var healthy = 0L
+    private val health = PageHealth()
     private val pending = AtomicBoolean()
     @Volatile private var attached = false
     @Volatile private var closed = false
-    private var started = 0L
     private var reloadDelay = 2000L
     private var lastProof = 0L
 
@@ -70,7 +70,7 @@ internal class HtmlLayer(
     private fun open() {
         if (closed) return
         try {
-            started = System.nanoTime()
+            health.open(System.nanoTime())
             WebView.setWebContentsDebuggingEnabled(false)
             // This browser's visible consumer is the encoder. A window
             // visibility change only affects the separate TV preview. Keep
@@ -131,7 +131,7 @@ internal class HtmlLayer(
     private fun inspect() {
         val page = browser ?: return
         if (closed) return
-        if (System.nanoTime() - maxOf(healthy, started) > 30_000_000_000L) {
+        if (health.expired(System.nanoTime())) {
             restart("timeout")
             return
         }
@@ -141,11 +141,12 @@ internal class HtmlLayer(
             val state = result.toIntOrNull() ?: 0
             stats.put("overlayDocument", state and 1 != 0)
             stats.put("overlayQr", state and 2 != 0)
-            stats.put("overlaySynchronized", state and 4 != 0)
+            stats.put("overlaySynchronized", state and 7 == 7)
             stats.put("overlayCashu", state and 8 != 0)
             stats.put("overlayViewport1080", state and 16 != 0)
+            val healthy = System.nanoTime()
+            health.report(state and 7 == 7, healthy)
             if (state and 7 == 7) {
-                healthy = System.nanoTime()
                 reloadDelay = 2000
                 if (checkCodes && (lastProof == 0L || healthy - lastProof >= 30_000_000_000L)) {
                     lastProof = healthy
@@ -156,7 +157,7 @@ internal class HtmlLayer(
                         stats.put("cashuDigest", OverlayProof.digest(grids.optString(1), false))
                     }
                 }
-            } else healthy = 0
+            }
         }
         main.postDelayed(::inspect, 1000)
     }
@@ -169,6 +170,7 @@ internal class HtmlLayer(
         }
         try {
             val before = System.nanoTime()
+            paintedAt = before
             val canvas = output.lockHardwareCanvas()
             try {
                 canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
@@ -186,11 +188,11 @@ internal class HtmlLayer(
 
     private val paintNext = Runnable { paint() }
 
-    fun latch(): Boolean {
+    fun latch(allowDisplay: Boolean): Boolean {
         if (arrived.getAndSet(false)) {
             source.updateTexImage()
             source.getTransformMatrix(transform)
-            latched = System.nanoTime()
+            latched = paintedAt
             pending.set(false)
             stats.increment("overlayLatches")
         } else if (latched != 0L) {
@@ -202,7 +204,7 @@ internal class HtmlLayer(
             if (!main.post(paintNext)) pending.set(false)
         }
         val now = System.nanoTime()
-        val shown = healthy != 0L && now - healthy < 4_000_000_000L && latched != 0L && now - latched < 2_000_000_000L
+        val shown = allowDisplay && health.visible(now, latched)
         if (shown) stats.increment("htmlFrames")
         return shown
     }
@@ -211,7 +213,7 @@ internal class HtmlLayer(
         attached = false
         main.removeCallbacksAndMessages(null)
         pending.set(false)
-        healthy = 0
+        health.report(false, System.nanoTime())
         lastProof = 0
         browser?.let {
             host.removeView(it)

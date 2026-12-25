@@ -29,20 +29,36 @@ internal class RelayPacer(
     private var scheduled = false
     private val maxCreditNs = 32768L * 8_000_000L / kbps
     private var creditNs = 0L
+    private var reserveNs = 0L
+    private var accelerate = false
+    var savedNs = 0L
+        private set
     private var idleSince = 0L
     private var canEarn = false
     private var healthyFrame = false
 
     // Only the relay media sender marks frame boundaries. Handshakes and
     // upload diagnostics retain strict spacing. Never cancel outstanding debt.
-    fun beginFrame(healthy: Boolean) {
+    fun beginFrame(healthy: Boolean, clear: Boolean = false, key: Boolean = false) {
+        savedNs = 0
+        accelerate = healthy && clear && key
+        if (!clear) reserveNs = 0
         val now = clock.asLong
         val end = idleSince
         if (healthy && canEarn && now - end in 0L..100_000_000L) {
             val unused = (now - maxOf(end, if (scheduled) next else end)).coerceAtLeast(0L)
             if (unused > 0L) next = now // This idle time is already counted in credit.
-            creditNs = minOf(maxCreditNs, creditNs + unused)
-        } else creditNs = 0L
+            val earned = creditNs + unused
+            // Save only time that would otherwise be discarded. The normal
+            // burst and the keyframe reserve never spend the same credit.
+            if (clear && earned > maxCreditNs) {
+                reserveNs = minOf(maxCreditNs, reserveNs + (earned - maxCreditNs))
+            }
+            creditNs = minOf(maxCreditNs, earned)
+        } else {
+            creditNs = 0L
+            reserveNs = 0L
+        }
         canEarn = false
         healthyFrame = healthy
     }
@@ -53,11 +69,14 @@ internal class RelayPacer(
             canEarn = true
         }
         healthyFrame = false
+        accelerate = false
     }
 
     private fun stalled() {
         healthyFrame = false
         creditNs = 0L
+        reserveNs = 0L
+        accelerate = false
     }
 
     override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
@@ -83,7 +102,12 @@ internal class RelayPacer(
             // Allow one millisecond of scheduler jitter without accumulating drift.
             val used = minOf(creditNs, duration)
             creditNs -= used
-            next = (if (scheduled && now - next <= 1_000_000L) next else now) + duration - used
+            // Spread the extra credit across paced writes. Never enlarge the
+            // initial burst. Even with a full reserve use at most 1.25x pace.
+            val extra = if (accelerate) minOf(reserveNs, (duration - used) / 5) else 0L
+            reserveNs -= extra
+            savedNs += extra
+            next = (if (scheduled && now - next <= 1_000_000L) next else now) + duration - used - extra
             scheduled = true
             sink.write(data, off + sent, count)
             if (clock.asLong - now >= 10_000_000L) stalled()
@@ -210,6 +234,23 @@ private fun DataOutputStream.amf(value: Any?) {
     }
 }
 
+internal object SlateProtocol {
+    private val capability = "LG-SLATE-60/1".toByteArray()
+    fun offered(hello: ByteArray, offset: Int) = offset >= 0 && offset <= hello.size - capability.size &&
+        capability.indices.all { hello[offset + it] == capability[it] }
+    private val history = "LG-STATS/1".toByteArray()
+    fun historyOffered(hello: ByteArray, offset: Int): Boolean {
+        val start = offset + capability.size
+        return offered(hello, offset) && start <= hello.size - history.size &&
+            history.indices.all { hello[start + it] == history[it] }
+    }
+    fun report(stats: Stats) = binary {
+        amf("lgStats")
+        stats.performance().forEach { writeInt(it) }
+    }
+    fun finish(update: Boolean) = if (update) "lgBreak" else "lgEnd"
+}
+
 /** Only the protocol-speaking G1 receiver or the pinned Studio gateway.
  * No arbitrary destination URL, server redirect or client-side provider key. */
 private class LabConnection(private val config: LabConfig, private val stats: Stats) : Closeable {
@@ -220,6 +261,20 @@ private class LabConnection(private val config: LabConfig, private val stats: St
     private val socket = Socket()
     private val plan = config.relay
     private val closed = AtomicBoolean()
+    @Volatile var continuity = false
+        private set
+    fun finish(update: Boolean) {
+        if (continuity && !closed.get()) command(1, SlateProtocol.finish(update))
+    }
+    private var history = false
+    private var lastReport: Long? = null
+    fun report(now: Long) {
+        if (!history || lastReport?.let { now - it < 5_000_000_000L } == true) return
+        lastReport = now
+        message(20, 1, 0, SlateProtocol.report(stats))
+    }
+    private val providers = ProviderFeedback()
+    fun providerBusy(now: Long) = providers.busy(now)
     @Volatile private var lastReceiptNs = 0L
     private lateinit var input: DataInputStream
     private lateinit var output: BufferedOutputStream
@@ -230,10 +285,21 @@ private class LabConnection(private val config: LabConfig, private val stats: St
 
     private var pacer: RelayPacer? = null
     fun beginFrame(packet: Packet, now: Long) {
-        pacer?.beginFrame(now - packet.queuedNs <= 200_000_000L &&
-            now - lastReceiptNs <= 2_000_000_000L && overdueMs(now) <= 200)
+        val sender = pacer ?: return
+        val age = now - packet.queuedNs
+        val overdue = overdueMs(now)
+        val healthy = age <= 200_000_000L && now - lastReceiptNs <= 2_000_000_000L &&
+            overdue <= 200 && !providerBusy(now)
+        sender.beginFrame(healthy, age <= 66_000_000L && overdue == 0L && providers.clear(now), packet.key)
     }
-    fun endFrame() { pacer?.endFrame() }
+    fun endFrame() {
+        val sender = pacer ?: return
+        sender.endFrame()
+        if (sender.savedNs > 0) {
+            stats.increment("pacedKeyframes")
+            stats.increment("pacingCreditUs", sender.savedNs / 1000)
+        }
+    }
 
     fun observeSend(stats: Stats, connection: Int, slot: Long) {
         val values = counters ?: return
@@ -278,6 +344,11 @@ private class LabConnection(private val config: LabConfig, private val stats: St
         expect("_result")
         command(1, "publish", 0, null, plan?.grant?.token ?: config.route, "live")
         expect("NetStream.Publish.Start")
+        if (plan?.openEnded == true && SlateProtocol.offered(hello, 8 + expected.size)) {
+            history = SlateProtocol.historyOffered(hello, 8 + expected.size)
+            command(1, "lgContinue")
+            continuity = true
+        }
         if (plan != null) {
             transport.soTimeout = 9000
             lastReceiptNs = System.nanoTime()
@@ -298,8 +369,10 @@ private class LabConnection(private val config: LabConfig, private val stats: St
                     4 -> {
                         require(ack.u16(12) == 0x4c47 && ack.u8(14) <= 4 && ack.u8(15) <= 4)
                         if (closed.get()) break
-                        lastReceiptNs = System.nanoTime()
-                        stats.receipt(lastReceiptNs, ack.u8(14), ack.u8(15))
+                        val now = System.nanoTime()
+                        val levels = providers.receive(now, ack.u16(1), ack.u8(3), ack.u8(14), ack.u8(15))
+                        lastReceiptNs = now
+                        stats.receipt(now, ack.u8(14), ack.u8(15), levels)
                     }
                     else -> error("Unexpected relay response")
                 }
@@ -460,6 +533,11 @@ internal class Packet(
         destination.offer(array)
     }
 
+    fun discard(stats: Stats) {
+        if (video) stats.increment("discardedVideo")
+        recycle()
+    }
+
     fun expired(nowNs: Long, budgetNs: Long = 2_000_000_000L) = nowNs - queuedNs > budgetNs
 }
 
@@ -475,7 +553,12 @@ internal class SendQueue(relay: Boolean = false) {
     fun offer(packet: Packet): Boolean =
         pending.peek()?.expired(packet.queuedNs, budgetNs) != true && pending.offer(packet)
     fun poll(): Packet? = pending.poll(200, TimeUnit.MILLISECONDS)
-    fun clear() = pending.clear()
+    fun clear(stats: Stats? = null) {
+        if (stats == null) return pending.clear()
+        val removed = ArrayList<Packet>(pending.size)
+        pending.drainTo(removed)
+        removed.forEach { it.discard(stats) }
+    }
 }
 
 /** A congested socket may still be healthy. After discarding dependencies
@@ -507,7 +590,7 @@ internal class Publisher(
         val link = connection ?: return null
         if (!accepting) return null
         val overdue = link.overdueMs(now)
-        return Pressure(link, maxOf(packets.oldestMs(now), overdue), overflows.get(), overdue)
+        return Pressure(link, maxOf(packets.oldestMs(now), overdue), overflows.get(), overdue, link.providerBusy(now))
     }
     private val active = AtomicBoolean(true)
     @Volatile private var accepting = false
@@ -516,6 +599,8 @@ internal class Publisher(
     @Volatile private var audio: ByteArray? = null
     @Volatile private var needsAudio = true
     @Volatile private var connection: LabConnection? = null
+    val canBreak get() = accepting && connection?.continuity == true
+    @Volatile private var updateBreak = false
     private val worker = Thread(::send, "G1-RTMP")
 
     fun start(hasAudio: Boolean) {
@@ -526,14 +611,22 @@ internal class Publisher(
 
     fun format(isVideo: Boolean, value: MediaFormat) {
         if (isVideo) video = avcHeader(value)
-        else audio = value.getByteBuffer("csd-0")!!.copyBytes()
+        else {
+            val previous = audio
+            val next = value.getByteBuffer("csd-0")!!.copyBytes()
+            audio = next
+            if (previous != null && !previous.contentEquals(next)) reset()
+        }
     }
 
     fun offer(packet: Packet) {
         // A relay reconnect can outlast the entire latency budget. Start
         // from a fresh IDR instead of queuing through backoff and handshake.
-        if (!active.get() || (config.relay != null && !accepting)) return
-        if (!packets.offer(packet)) overflow()
+        if (!active.get() || (config.relay != null && !accepting)) return packet.discard(stats)
+        if (!packets.offer(packet)) {
+            packet.discard(stats)
+            overflow()
+        }
         val depth = packets.size
         stats.put("sendQueue", depth)
         stats.maximum("sendQueueHighWater", depth)
@@ -547,13 +640,13 @@ internal class Publisher(
             return
         }
         recovery.discard(System.nanoTime())
-        packets.clear()
+        packets.clear(stats)
         sync()
     }
 
     fun reset() {
         accepting = false
-        packets.clear()
+        packets.clear(stats)
         requestReset.set(true)
         connection?.close()
     }
@@ -572,23 +665,33 @@ internal class Publisher(
                 stats.put("publish", "Connecting to " + target)
                 link.open()
                 if (config.relay != null) {
-                    packets.clear()
+                    packets.clear(stats)
                     accepting = true
                 }
                 number++
                 stats.increment("connections")
                 if (backoff != 350L || video != null) sync()
                 var origin = -1L
+                stats.put("sentKbps", 0)
+                val sentWindow = VideoWindow()
+                val audioClock = AudioOrder()
                 val bufferedAudio = ArrayDeque<Packet>()
                 while (active.get() && !requestReset.get()) {
                     val packet = packets.poll() ?: continue
-                    if (!active.get() || requestReset.get()) break
+                    if (!active.get() || requestReset.get()) {
+                        packet.discard(stats)
+                        break
+                    }
                     if (packet.expired(System.nanoTime(), packets.budgetNs)) {
+                        packet.discard(stats)
                         overflow()
                         if (config.relay == null) break
                         continue
                     }
-                    if (!recovery.accept(packet)) continue
+                    if (!recovery.accept(packet)) {
+                        packet.discard(stats)
+                        continue
+                    }
                     if (!packet.video) {
                         // Audio is decoded ahead of the scheduled video presentation.
                         // Preserve preroll and interleave it against actual video PTS.
@@ -600,27 +703,44 @@ internal class Publisher(
                         continue
                     }
                     if (origin < 0) {
-                        if (!packet.key || video == null || (needsAudio && audio == null)) continue
+                        if (!packet.key || video == null || (needsAudio && audio == null)) {
+                            packet.discard(stats)
+                            continue
+                        }
                         link.headers(video!!, audio)
                         origin = packet.ptsUs
                         stats.put("publish", "Sending to " + target)
                     }
-                    if (packet.ptsUs < origin) continue
+                    if (packet.ptsUs < origin) {
+                        packet.discard(stats)
+                        continue
+                    }
                     val before = System.nanoTime()
                     try {
                         link.beginFrame(packet, before)
                         while (bufferedAudio.isNotEmpty() && bufferedAudio.first().ptsUs <= packet.ptsUs) {
                             val sample = bufferedAudio.removeFirst()
                             if (sample.ptsUs >= maxOf(origin, recovery.floorUs)) {
-                                link.sample(sample, ((sample.ptsUs - origin + 500) / 1000).toInt())
+                                val stamp = audioClock.next(sample.ptsUs - origin)
+                                if (stamp < 0) {
+                                    sample.recycle()
+                                    stats.increment("audioOverlapPackets")
+                                    continue
+                                }
+                                link.sample(sample, stamp)
                                 stats.increment("sentAudio")
                             }
                         }
                         stats.put("interleaveQueue", bufferedAudio.size)
                         link.sample(packet, ((packet.ptsUs - origin + 500) / 1000).toInt())
                         link.endFrame()
+                        link.report(before)
                         stats.increment("sentVideo")
                         stats.increment("sentVideoBytes", packet.size.toLong())
+                        val targetKbps = stats.targetKbps
+                        sentWindow.sample(System.nanoTime(), packet.size, targetKbps)?.let {
+                            stats.videoRate("sentKbps", targetKbps, it)
+                        }
                     } finally {
                         // Include failed calls. A socket write can block through a reset.
                         val after = System.nanoTime()
@@ -647,9 +767,11 @@ internal class Publisher(
                 }
             } finally {
                 accepting = false
+                // Only this worker may write to the buffered RTMP transport.
+                if (!active.get()) runCatching { link.finish(updateBreak) }
                 link.close()
                 connection = null
-                packets.clear()
+                packets.clear(stats)
                 if (config.relay != null) stats.receipt(0, 0, 0)
             }
             if (active.get()) {
@@ -659,11 +781,23 @@ internal class Publisher(
         }
     }
 
-    fun cancel() {
+    @Synchronized fun cancel(update: Boolean = false) {
+        if (!active.get()) return
+        updateBreak = update
         active.set(false)
-        packets.clear()
-        connection?.close()
-        worker.interrupt()
+        packets.clear(stats)
+        val current = connection
+        if (current?.continuity == true) {
+            // Let an in-flight frame finish and the writer send its final command.
+            // Bound a blocked write without waiting on the Android UI thread.
+            Thread({
+                worker.join(1500)
+                if (worker.isAlive) current.close()
+            }, "Relay-Stop").apply { isDaemon = true; start() }
+        } else {
+            current?.close()
+            worker.interrupt()
+        }
     }
 
     override fun close() {

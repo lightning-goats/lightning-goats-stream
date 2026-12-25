@@ -68,7 +68,8 @@ class Mock(Receiver):
 
 
 class Lab:
-    def __init__(self, folder, seconds, *, enroll=None):
+    def __init__(self, folder, seconds, *, enroll=None, grace=0):
+        self.grace = grace
         self.root = Path(folder).resolve()
         self.seconds = seconds
         self.enroll = enroll
@@ -89,7 +90,7 @@ class Lab:
             self.instance = stack.enter_context(Instance(self.root, MODULE, pushes))
             routes = {b.target.name: b for b in self.bridges}
             self.gateway = stack.enter_context(Gateway(self.root, LOOPBACK, LOOPBACK,
-                verifier, self.instance, lab=True, seconds=self.seconds, bridges=routes))
+                verifier, self.instance, lab=True, seconds=self.seconds, bridges=routes, grace=self.grace))
             self.passage = stack.enter_context(Passage(LOOPBACK, LOOPBACK, LOOPBACK, LOOPBACK,
                                                        lab=True, destination=self.gateway.port))
             service = stack.enter_context(PublisherStatus(self.root, LOOPBACK, LOOPBACK,
@@ -144,9 +145,12 @@ def synthetic_client(lab, *, token=None, app=SCENES[True], command="publish", tr
         yield conn
 
 
-def feed(lab, seconds=10, fault=True, *, path=CACHE, kbps=3000):
+def feed(lab, seconds=10, fault=True, *, path=CACHE, kbps=3000, audio_gap_ms=None, continuity=False, stop=False, update=False):
     """Replay compressed synthetic packets. No camera, platform credentials or watcher."""
     with synthetic_client(lab) as conn, av.open(str(path)) as source:
+        if continuity:
+            from relay.continuity import ENABLE, END, BREAK
+            send(conn, 20, ENABLE[3], 1)
         media(conn, 18, 0, HEADERS[kbps])
         media(conn, 9, 0, b"\x17\0\0\0\0" + source.streams.video[0].codec_context.extradata)
         media(conn, 8, 0, b"\xaf\0" + source.streams.audio[0].codec_context.extradata)
@@ -167,7 +171,11 @@ def feed(lab, seconds=10, fault=True, *, path=CACHE, kbps=3000):
             if packet.stream.type == "video":
                 media(conn, 9, stamp, bytes([0x17 if packet.is_keyframe else 0x27, 1, 0, 0, 0]) + bytes(packet))
             else:
+                if audio_gap_ms and audio_gap_ms[0] <= stamp < audio_gap_ms[1]:
+                    continue
                 media(conn, 8, stamp, b"\xaf\x01" + bytes(packet))
+        if continuity and (stop or update):
+            send(conn, 20, (END if stop else BREAK)[3], 1)
         time.sleep(.2)
         return {"before": before, "during": during, "after": lab.health()}
 
@@ -264,6 +272,31 @@ def compare(lab, *, references=None, sample=None):
                                   state["center_changes"] > 0)
         result[mock.name] = state
     return result
+
+
+def check_camera_gap():
+    """Verify the relay can keep one video session through an AAC interruption."""
+    from wire import read_arrivals
+    with tempfile.TemporaryDirectory(dir=ROOT / ".private") as temp:
+        with Lab(temp, 35) as lab:
+            feed(lab, fault=False, audio_gap_ms=(3000, 9000))
+        results = compare(lab)
+        if lab.gateway.sessions != 1:
+            raise RuntimeError("Publisher did not stay connected")
+        for mock in lab.mocks:
+            result = results[mock.name]
+            if not result["verified"] or result["segments"] != 1:
+                raise RuntimeError("Receiver did not keep a valid media session")
+            rows = read_arrivals(mock.directory / "arrival-0.csv")
+            for kind, packets_in in rows.items():
+                stamps = [row[1] for row in packets_in]
+                if not stamps or stamps[0] >= 3000 or stamps[-1] < 9000:
+                    raise RuntimeError("Capture does not span camera gap")
+                gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+                if min(gaps) <= 0 or (kind == "v" and max(gaps) > 34) or (
+                        kind == "a" and not 6000 <= max(gaps) <= 6050):
+                    raise RuntimeError("Unexpected media timing during camera gap")
+        return results
 
 
 def isolated_check():

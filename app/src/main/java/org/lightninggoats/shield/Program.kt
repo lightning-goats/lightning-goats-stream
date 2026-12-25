@@ -34,7 +34,8 @@ internal class Program(
     val paused get() = publisher?.paused == true
     val testGrant get() = config.relay?.grant?.takeIf { it.identity.laboratory }
     val hasSound get() = publisher?.audioReady == true
-    fun pause(): Boolean = publisher?.pause() == true
+    val canBreak get() = publisher?.canBreak == true
+    fun pause(update: Boolean = false): Boolean = publisher?.pause(update = update) == true
     fun resume(plan: RelayPlan) {
         check(running.get() && !streaming && receiving)
         check(plan.lab == (testGrant != null))
@@ -88,7 +89,7 @@ internal class Program(
                 }
                 publisher?.camera(sound != null, initial)
                 stats.increment("rtspSessions")
-                if (!initial) encoder?.sync()
+                if (!initial && !streaming) encoder?.sync()
                 initial = false
                 opened = true
                 stage = "input"
@@ -117,7 +118,7 @@ internal class Program(
                 decoder?.close()
                 audio?.close()
             }
-            if (running.get()) LockSupport.parkNanos(minOf(4_000_000_000L, 400_000_000L shl attempts))
+            if (running.get()) LockSupport.parkNanos(CameraRecovery.retryNs(attempts, count > 0))
         }
     }
 
@@ -156,6 +157,7 @@ internal class Program(
             // The preview owns a different EGL context and viewport.
             glViewport(0, 0, WIDTH, HEIGHT)
             val blit = Quad()
+            val notice = if (scene is HtmlScene) CameraNotice() else null
             check(glGetError() == GL_NO_ERROR)
             val tv = Preview(egl, surface, stats)
             preview = tv
@@ -195,7 +197,8 @@ internal class Program(
             val matrix = FloatArray(16)
             val aspect = config.width.toFloat() * HEIGHT / (config.height * WIDTH)
             var lastSlot = -1L
-            var lastImage = 0L
+            val camera = CameraContinuity()
+            var held = false
             var previousStamp = Long.MIN_VALUE
             // Saved TV sessions end on Stop, Exit or camera loss. Only
             // diagnostic runs use the host timer. Delivery enforces timed offers.
@@ -206,7 +209,7 @@ internal class Program(
                     enableEncoder()
                     stage = "input"
                 }
-                if (callbacks.get() == 0 && lastImage == 0L) {
+                if (callbacks.get() == 0 && camera.lastImage == 0L) {
                     if (System.nanoTime() - started > 22_000_000_000L) error("No first image")
                     LockSupport.parkNanos(50_000_000L)
                     continue
@@ -224,7 +227,6 @@ internal class Program(
                     acquired = System.nanoTime()
                     sourceTexture.getTransformMatrix(matrix)
                     transformed = System.nanoTime()
-                    lastImage = transformed
                     if (count > 1) stats.increment("decimated", (count - 1).toLong())
                     stats.increment("latched")
                 }
@@ -238,13 +240,25 @@ internal class Program(
                 if (count > 0 && (start - wake > 8_000_000L || slot % 30 == 0L)) {
                     stats.trace { "g,$slot,${acquired - wake},${transformed - acquired},${start - transformed}" }
                 }
-                if (!receiving || start - lastImage > 500_000_000L) {
-                    stats.increment("staleSlots")
-                    if (start - lastImage > 10_000_000_000L) error("Input stalled")
-                    continue
+                val stamp = if (count > 0) sourceTexture.timestamp else previousStamp
+                if (streaming && !config.fixture) source?.checkVideo(start)
+                val mode = camera.frame(start, receiving, count > 0, stamp, streaming && notice != null)
+                if (mode != CameraContinuity.Mode.LIVE) stats.increment("staleSlots")
+                if (mode == CameraContinuity.Mode.STOP) error("Input stalled")
+                val holding = mode == CameraContinuity.Mode.HOLD
+                if (holding != held) {
+                    held = holding
+                    stats.put("cameraHeld", held)
+                    if (scene is HtmlScene) scene.cameraHeld = held
+                    if (held) stats.increment("cameraHolds")
+                    else if (mode == CameraContinuity.Mode.LIVE) {
+                        stats.increment("cameraResumes")
+                        encoder?.sync()
+                    }
                 }
-                val stamp = sourceTexture.timestamp
-                if (previousStamp == stamp) stats.increment("repeats")
+                if (mode == CameraContinuity.Mode.WAIT) continue
+                if (held) stats.increment("heldFrames")
+                else if (previousStamp == stamp) stats.increment("repeats")
                 previousStamp = stamp
                 val encoding = encoded != EGL_NO_SURFACE && (config.localMux || publisher?.sending == true)
                 // With no TV consumer, render straight into the current encoder
@@ -253,6 +267,7 @@ internal class Program(
                 val frame = if (direct) null else tv.acquire()
                 if (frame != null) frame.begin() else glBindFramebuffer(GL_FRAMEBUFFER, 0)
                 scene.draw(image, matrix, slot, aspect)
+                if (held) notice!!.draw(blit)
                 if (frame != null) glBindFramebuffer(GL_FRAMEBUFFER, 0)
                 if (encoding) {
                     if (frame != null) blit.draw(frame.texture)

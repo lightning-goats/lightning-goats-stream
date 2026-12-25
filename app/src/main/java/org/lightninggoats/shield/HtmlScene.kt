@@ -66,8 +66,10 @@ internal class HtmlScene(private val layer: HtmlLayer, fullFrame: Boolean) : Com
         glUniform1i(quad.uniform("page"), 1)
     }
 
+    var cameraHeld = false
+
     override fun draw(source: Int, matrix: FloatArray, slot: Long, ratio: Float) {
-        val ready = layer.latch()
+        val ready = layer.latch(!cameraHeld)
         quad.draw(source, GL_TEXTURE_EXTERNAL_OES) {
             if (cameraState.changed(matrix)) glUniformMatrix4fv(transform, 1, false, matrix, 0)
             if (ready && pageState.changed(layer.transform)) {

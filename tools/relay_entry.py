@@ -45,6 +45,8 @@ def check(role):
         from relay.nginx import Instance
         from relay.egress import Target
         import relay.edge
+        from relay.continuity import slate_frames
+        slate_frames()
         with tempfile.TemporaryDirectory(dir=BUNDLE.parent) as tmp:
             mock = [Target(n, "rtmps://127.0.0.1:43003/g1-laboratory", "disabled-test-value",
                            lab=True).push(43004+i) for i, n in enumerate(("youtube", "zap"))]

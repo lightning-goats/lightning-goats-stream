@@ -79,6 +79,7 @@ def operate(root, action, data):
         return {"paired": (root / "publisher.json").is_file(),
                 "pending": routes.candidate.is_file(), "held": held(root),
                 "fresh": 0 <= time.time() - health.get("observed_at", 0) < 15,
+                "reconnecting": bool(health.get("reconnecting")),
                 "publisher": bool(health.get("publisher")), "armed": bool(health.get("armed")),
                 "youtube": status["youtube"]["enabled"], "zap": status["zap"]["enabled"],
                 "plaintext_zap": status["zap"]["transport"] == "PLAINTEXT"}

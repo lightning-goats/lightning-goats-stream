@@ -49,6 +49,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var live: Button
     private lateinit var routeButton: Button
     private lateinit var bitrate: Button
+    private lateinit var updateBreak: Button
     private lateinit var hold: Button
     private lateinit var unlink: Button
     private lateinit var extra: LinearLayout
@@ -79,6 +80,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
         }
     }
+    private var displayOff = false
     private var attached = true
     private var ending = false
     private val tick = object : Runnable {
@@ -92,6 +94,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 syncStreamControls()
                 if (current.paused) panel.visibility = View.VISIBLE
                 focusAction()
+            }
+            if (current != null && foreground) {
+                val off = screen.display?.state == android.view.Display.STATE_OFF ||
+                    !getSystemService(PowerManager::class.java).isInteractive
+                if (off != displayOff) {
+                    displayOff = off
+                    refreshSurface()
+                    if (off && attached) current.stats.increment("headlessTransitions")
+                }
             }
             if (program != null && panel.isShown) presentStatus()
             handler.postDelayed(this, 1000)
@@ -174,6 +185,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         extra = LinearLayout(this).apply { visibility = View.GONE }
         routeButton = button("Use direct", extra) { relay.chooseRoute() }
         bitrate = button("Bitrate", extra) { relay.chooseRate() }
+        updateBreak = button("Update break", extra) { confirmBreak() }
         hold = button("Hold broadcasts", extra) { toggleHold() }
         profileAction = button("Save camera", extra) { confirmProfile() }
         unlink = button("Forget relay", extra) { relay.forget() }
@@ -257,6 +269,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun presentStatus() {
+        updateBreak.visibility = if (broadcasting && !ending && program?.canBreak == true)
+            View.VISIBLE else View.GONE
         if (program != null) {
             val soundLabel = if (program?.muted?.get() == false) "Mute TV" else "Unmute TV"
             val summary = if (ending) "Stopping…" else lastStats.label() +
@@ -352,8 +366,26 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }.requestFocus()
     }
 
-    private fun pauseStream() {
-        if (program?.pause() != true) return
+    private fun confirmBreak() {
+        val current = program ?: return
+        if (!broadcasting || !current.canBreak || exitDialog != null) return
+        val box = AlertDialog.Builder(this)
+            .setTitle("Keep the broadcast open for an update?")
+            .setMessage("Viewers will see a reconnecting screen for up to 60 seconds. " +
+                "Resume or start broadcasting again before it expires. Closing the app during the break leaves the screen on air until timeout. Provider charges may continue.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Start update break") { _, _ ->
+                if (program === current && !ending && broadcasting) pauseStream(update = true)
+            }
+            .setOnDismissListener { exitDialog = null }
+            .create()
+        exitDialog = box
+        box.show()
+        box.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
+    }
+
+    private fun pauseStream(update: Boolean = false) {
+        if (program?.pause(update) != true) return
         releaseTransfer()
         if (!attached) setPreview(true)
         showSettings(false)
@@ -570,9 +602,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (enabled && supervisedUpload) return
         attached = enabled
         screen.keepScreenOn = enabled && program != null
-        if (!enabled) program?.attach(null)
         screen.visibility = if (enabled) View.VISIBLE else View.INVISIBLE
-        if (enabled && screen.holder.surface.isValid) program?.attach(screen.holder.surface)
+        refreshSurface()
         preview.text = if (enabled) "Detach preview" else "Attach preview"
         if (!enabled) panel.visibility = View.VISIBLE
     }
@@ -594,7 +625,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                       args: Array<out String>?) {
         writer.println("${prefix}LG running=${program != null} streaming=${program?.streaming == true} " +
             "paused=${program?.paused == true} paired=${relay.paired} cameraSaved=${vault.exists} " +
-            "preview=${attached && screen.holder.surface.isValid}")
+            "preview=${previewWanted(foreground, attached, displayOff) && screen.holder.surface.isValid}")
         writer.println("${prefix}LG " + lastStats.mediaCounters())
     }
 
@@ -646,7 +677,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 })
                 put("managed", managed)
                 relay.status(this)
-                put("preview", attached && screen.holder.surface.isValid)
+                put("preview", previewWanted(foreground, attached, displayOff) && screen.holder.surface.isValid)
                 put("muted", program?.muted?.get() ?: true)
                 put("settingsVisible", panel.isShown && settings.isShown)
                 put("thermal", runCatching { getSystemService(PowerManager::class.java)!!.currentThermalStatus }
@@ -703,15 +734,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return super.onKeyDown(keyCode, event)
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) { if (attached) program?.attach(holder.surface) }
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        if (attached) program?.attach(holder.surface)
+    private fun refreshSurface() {
+        val available = previewWanted(foreground, attached, displayOff) && screen.holder.surface.isValid
+        program?.attach(if (available) screen.holder.surface else null)
     }
+
+    override fun surfaceCreated(holder: SurfaceHolder) = refreshSurface()
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = refreshSurface()
     override fun surfaceDestroyed(holder: SurfaceHolder) { program?.attach(null) }
     override fun onStart() {
         super.onStart()
         foreground = true
-        if (attached && screen.holder.surface.isValid) program?.attach(screen.holder.surface)
+        displayOff = screen.display?.state == android.view.Display.STATE_OFF
+        refreshSurface()
     }
     override fun onStop() {
         foreground = false

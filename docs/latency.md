@@ -185,3 +185,148 @@ On Fedora llvmpipe, a 14-step sequence compared separate reference and cached pr
 The signed, non-debuggable replacement matched the installed APK hash. The Android commit command through the launch request took 2.4 seconds, excluding the manual pause and restart. Pairing, the saved camera and the 5 Mbps adaptive ceiling persisted. LG1 confirmed both routes, public discovery reported both providers live and HOME reported synchronized announcements and goal. Both NVIDIA codecs started with the scheduling hints. The first observation, about eight seconds into the session, showed three missed program slots and 42 overlay repeats.
 
 In the next 60.1 seconds the renderer, TV and visible HTML advanced 1,801 frames each. There were 1,789 fresh overlay latches and 12 repeats. The sender advanced 1,804 video and 2,588 audio packets with no retries. No additional missed slots, late decoder releases, preview drops, GPU wait timeouts or audio overflows were recorded. Two delayed acknowledgments reset the recovery timer, leaving the target at 4 Mbps. The operator confirmed normal, smooth camera and HTML on the TV. This checks operation and does not establish a change in end-to-end latency.
+
+## Local relay and pacing work after v27
+
+The v27 live sample covered 100 observations over about 56 seconds. The Shield's queue age was 0 ms at the median, 333 ms at p95 and 388 ms maximum. No new missed slots or publish retries appeared. On LG1 an older zap.stream socket held 8,404,616 unsent bytes with a zero receive window and no send for over two hours. A separate active connection advanced normally. Avoid mixing counters from different connections.
+
+### Provider monitoring and shutdown
+
+Each new upstream socket requests a 15-second Linux TCP_USER_TIMEOUT. The setting is per connection and covers prolonged unacknowledged or zero-window stalls. A failed or unsupported option leaves OS defaults in effect. Shutdown gives each writer half a second to close and aborts a stuck transport. Neither setting retroactively changes existing sockets.
+
+Each provider's active writer is sampled every 250 ms. The queue estimate combines Linux SIOCOUTQNSD with the asyncio write buffer, excluding data already in flight. It cannot establish viewer playback. The relay reports queue_level, unsent_bytes and user_timeout through the private health snapshot and tools/media_network.py. Level 0 means unavailable, 1 means at most 64 KiB, 2 means transient backlog and 3 means at least 256 KiB for a second. Once sustained, backlog must fall to 64 KiB or less to clear. Missing measurements revert to unknown.
+
+Only the private type-4 LG control receipt uses a tagged 24-bit timestamp. The high 20 bits are 0x4c470. Bits 3–2 identify the YouTube level and bits 1–0 the zap.stream level. The 16-byte message size, stream ID, route hints and media timestamps are unchanged. v27 ignores this field. The new app treats an untagged relay as unknown and retains ordinary pacing. The TV displays sustained backlog and the counters include youtubeQueue, zapQueue, youtubeBusyReports, zapBusyReports and recoveryProviderResets. Fresh sustained backlog cancels burst credit and resets bitrate recovery. Existing local downshifts and overflow protection still apply. A single destination cannot force a shared bitrate reduction on its own.
+
+### Keyframe pacing
+
+Two consecutive clear reports from both accepted destinations, no more than two seconds apart, enable saving otherwise discarded idle credit. The latest report must be no older than two seconds. Frames must start within 66 ms of enqueue with no overdue acknowledgment. The additional 32 KiB reserve applies only to keyframe groups and never increases the ordinary initial burst. It reduces subsequent scheduled intervals by at most 20 percent, up to 1.25 times the usual pace. Blocked writes, stale or adverse feedback, excess queue age and long idle gaps discard the reserve. The video ceiling and 200 ms camera lead remain unchanged. pacedKeyframes counts accelerated groups. pacingCreditUs sums scheduled time spent from the reserve, not measured viewer savings.
+
+A Fedora replay used the compiled sender, the existing 1,914 encoder sizes scaled from 3 Mbps, 600 bytes per frame for audio and overhead, modeled keyframes every 60 frames starting at index 20, a 5,980 kbps pacer and a virtual sink. In the candidate run clear feedback was assumed after the first 60 frames. Across each pair the payload CRC32 matched.
+
+| Modeled video | Median keyframe write completion before → after | p95 queue age before → after |
+| --- | --- | --- |
+| 3 Mbps | 338.4 → 294.6 ms | 244.7 → 206.5 ms |
+| 4 Mbps | 464.0 → 420.2 ms | 393.0 → 359.4 ms |
+| 5 Mbps | 595.1 → 551.3 ms | 545.8 → 514.0 ms |
+
+The queue model and live snapshots use different sampling and inputs. A loopback receiver that never read timed out in 15.32 seconds. An isolated dual TLS receiver test interrupted the zap mock, which reconnected in a second segment while the YouTube mock continued in one segment. Both decoded without corruption and matched the original compressed payloads. The detector changed from live to unknown during interruption and returned to live on recovery.
+
+These are local changes. At a separately coordinated off-air deployment, update the LG1 relay and the Shield. HOME needs no change. Verify the active upstream queues, timeout setting, new pacing counters, local queue age, retransmissions and both public destinations. Compare at the same bitrate and confirm any reduction in sender delay does not move the backlog to LG1. Keep the playout lead fixed for this comparison.
+
+### Camera interruptions and program health (local candidate)
+
+A 120.777 s read-only v27 sample at a stable 5,000 kb/s target showed
+58,917,470 additional video bytes in 3,623 frames (3.903 Mb/s, 30.0 fps).
+Publish retries and missed slots did not increase. This measures sender payload.
+It cannot distinguish scene complexity, encoder rate control or sender losses.
+The candidate displays separate ten-second encoded and sent video payload rates
+in TV Settings. These are independently sampled wall-clock windows, so compare
+several consecutive readings. Neither measures provider playback. No bitrate
+increase or playout buffer change accompanies this measurement.
+
+For an active HTML relay session with a previous picture, loss of RTSP or more
+than 500 ms without a new image switches to a labeled hold. The page continues
+painting but the whole HTML layer, including payments, stays hidden. Video uses
+the existing 30 Hz clock. Missing camera audio leaves a timestamp gap. A fresh
+decoded image clears the notice and requests an IDR. Compatible AAC headers
+keep the publisher connected and overlapping AAC timestamps are dropped.
+A changed AAC configuration resets the transport. The ten-second image limit,
+fatal input errors, manual pause and session expiry still take precedence.
+
+A failed page check hides the overlay until a successful check and fresh paint.
+Health expires after four seconds and paint after two. A missing or invalid
+health result no longer forces a restart before 30 seconds since the last good
+check or page open. Browser and paint errors retain their own restart path.
+
+The TV status measures decoded camera audio before local mute. It warns after
+two seconds without packets or decoded PCM, five seconds near digital silence
+(peak at most 8 in signed 16-bit units), or at least 1% of frames near full
+scale (32760 or more in either channel) in a half-second interval. These are
+indicators, not proof of camera mute or distortion. No audio warning is encoded.
+
+With the existing local fixture, run the dual-receiver timing regression from
+the repository root with the following command.
+
+```sh
+PYTHONPATH=tools .private/venv/bin/python -c 'from relay_test import check_camera_gap; check_camera_gap()'
+```
+
+Both mock receivers decoded 240 video frames and 86 audio frames each in one
+segment per receiver, with matching compressed payloads, a 6,014 ms AAC gap
+and a maximum 34 ms video interval. The test keeps fixture video flowing.
+It does not simulate Android decoder teardown or verify the rendered picture.
+
+Before relying on the change, test a private Shield feed with a forced short
+RTSP break and a separate break longer than ten seconds. Check the notice,
+payment suppression, new IDR, A/V sync, manual pause and cutoff independently
+at the receiver. Compare low and high motion at fixed 4 and 5 Mb/s and after
+an adaptive rate change while tracking both payload counters and queue age.
+
+### v28 relay continuity
+
+The permanent LG1 service advertises a 60-second break in the pinned TLS
+handshake after the session challenge. An authenticated opt-in is required.
+Timed production trials, uncommitted route trials and legacy clients retain the
+original disconnect behavior. No new listener, route, firewall rule, HOME
+service or public API is required. A relay restart still ends the publication.
+
+After a planned break or detected socket loss, LG1 keeps the private nginx
+publisher and its two existing push connections open. It substitutes a bundled
+one-second group of 1080p30 H.264 frames with a labeled slate and in-band
+parameter sets. Rebuild the asset locally with tools/make_reconnect_slate.py.
+LG1 needs no video encoder. No camera media is replayed and no audio is sent
+during the break. The waiting time before detecting a half-open connection can
+still produce a viewer freeze. An explicit stop bypasses the slate when delivered.
+
+Only a new authorized publish with validated headers and a first IDR can
+take over. LG1 prepends the returning codec parameter sets to that IDR and
+shifts both audio and video timestamps together. The slate worker relinquishes
+the publisher before live packets resume. Preflight and empty connections do
+not extend the deadline. Expiry closes the publisher and clears permission.
+HOME continues using the normal dual-provider health checks throughout.
+
+Run the private regression with the existing fixture from the project root.
+
+```sh
+PYTHONPATH=tools:tests .private/venv/bin/python -m unittest test_continuity
+```
+
+The local TLS mock test exercised unexpected disconnect, recovery, planned
+update break, recovery and explicit stop in one session at each receiver.
+Independent decoding checked both transitions, strictly increasing timestamps,
+audio gaps and frame counts. A separate full-duration test counted 1,801 video
+packets per receiver two seconds before expiry. HOME's test detector reported
+live then idle after the 60-second cutoff. These checks cannot establish real
+YouTube or zap.stream playback behavior, retention of a YouTube broadcast ID,
+or the installed Shield's update timing.
+
+### v29 checks
+
+The active camera watchdog checks the monotonic time of the last complete
+video access unit during a camera broadcast. Two seconds of silence after
+established video closes that RTSP socket. The first retry after camera video
+waits 200 ms instead of 800 ms. Decoder teardown, handshake and the next IDR
+still take time. The existing startup rules, error limits, labeled hold and
+ten-second image cutoff remain in force.
+
+LG1 checks video progress independently every 250 ms while negotiating no
+other sender. After two seconds without video on a negotiated connection that
+has already forwarded video, it shuts down the stalled socket so the existing
+bounded slate path can run. Audio and private counter reports cannot reset
+that timer. A normal stop command still closes the publisher. This can cause
+a reconnect during a severe upload stall, and must be checked against real
+Wi-Fi and large keyframes. It does not eliminate the initial freeze.
+
+The foreground TV activity checks Android display power once per second and
+detaches the preview surface when the display is off or Android is no longer
+interactive. This reuses the direct encoder path. Manual preview detachment
+survives wake. The existing onStop handling already covered Android sleep.
+A TV that leaves the Shield display active may still need manual detachment.
+
+The loopback test maintains an open socket and stops video while sending
+audio. It checks slate entry before the four-second socket timeout, both
+mock provider connections across recovery, decoded frame counts, exclusion
+of the private report from recorded FLV, and idle detection after Stop.
+Hardware validation is still required for camera recovery, display behavior,
+the bitrate controller and actual provider playback.

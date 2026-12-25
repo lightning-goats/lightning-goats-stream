@@ -12,6 +12,38 @@ Open **Apps → Lightning Goats Stream** using the orange goat icon. The [banner
 - **Stop and leave.** **Stop broadcast** releases the camera too. To leave, select **Exit**, or press Back through settings and controls until the activity closes. While live, confirm **Stop and exit**. Otherwise the first Back on a clean preview returns to Android TV. A new launch is off air. The [Android TV navigation conventions](https://developer.android.com/training/tv/get-started/navigation) underpin the focus and Back handling.
 - **Hold.** Settings → **Hold broadcasts** saves a local hold and pauses any real broadcast. Verify the hold before leaving the TV. **Release hold** permits manual confirmation again. It never starts a broadcast by itself.
 
+## Updating the Shield during a broadcast (v28 and compatible LG1)
+
+For the first upgrade from v27, finish the broadcast normally and upgrade both
+components off air. The following procedure applies to subsequent Shield updates.
+LG1 itself must remain running throughout.
+
+1. Prepare and verify the replacement APK before interrupting the camera.
+2. With both destinations live, press OK → **Settings → Update break**.
+   If this option is missing, leave the stream running and defer the update.
+   Confirm **Start update break** only when ready. The TV countdown is an
+   estimate. Check that LG1 reports a fresh publisher and `reconnecting` in
+   `./tools/stream status` before committing the update.
+3. Install the verified replacement in place, reopen Lightning Goats Stream
+   and choose **Go live… → Start broadcast**. If skipping installation, choose
+   **Resume…** and confirm instead. Allow time for the camera to connect and
+   the first keyframe to reach LG1 within the 60 seconds.
+4. Check that LG1 has cleared `reconnecting`, confirm motion and sound at
+   both providers, and check HOME's announcement and goal state.
+
+An update break sends a labeled, video-only screen without camera footage or
+payment graphics. Provider costs can continue. Closing the app during this
+break leaves the slate on air until recovery or timeout. An unexpected loss of
+the Shield transport triggers the same bounded protection once LG1 detects it.
+An already running sender can retry automatically. Relaunching the app still
+requires a physical start. A lost network connection can also prevent an
+intentional stop command from reaching LG1. Verify offline status before leaving.
+
+**Pause streaming**, **Stop broadcast** and **Stop and exit** during normal
+transmission request an immediate end. Use those to finish the day.
+A brief camera-only outage is handled separately by the Shield for up to ten
+seconds with the last picture labeled and payment graphics hidden.
+
 ## Turning off the TV
 
 **Turning off the television can leave camera video and audio live.** To end a broadcast use **Stop broadcast** or **Stop and exit**, then verify both destinations are offline.

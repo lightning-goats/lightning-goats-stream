@@ -128,6 +128,23 @@ internal class Timeline(val leadUs: Long = LAN_LEAD_US) {
 }
 
 internal class Stats {
+    val cameraMeter = CameraMeter()
+    @Volatile var targetKbps = 0
+        private set
+
+    @Synchronized fun videoTarget(kbps: Int) {
+        targetKbps = kbps
+        data.put("targetVideoKbps", kbps)
+        data.put("encodedKbps", 0)
+        data.put("sentKbps", 0)
+    }
+
+    @Synchronized fun videoRate(key: String, target: Int, kbps: Int) {
+        if (target == targetKbps) data.put(key, kbps)
+    }
+
+    private fun audioLevel() = cameraMeter.status(System.nanoTime(), data.optLong("startedNs"))
+
     private val data = JSONObject()
     private val log = ArrayDeque<String>()
     private class Counter(var value: Long)
@@ -152,10 +169,14 @@ internal class Stats {
 
     @Synchronized fun hasError() = data.has("error")
 
-    @Synchronized fun receipt(timeNs: Long, youtube: Int, zap: Int) {
+    @Synchronized fun receipt(timeNs: Long, youtube: Int, zap: Int, levels: Int = 0) {
         data.put("receiptNs", timeNs)
         data.put("youtubeRoute", youtube)
         data.put("zapRoute", zap)
+        data.put("youtubeQueue", levels shr 2)
+        data.put("zapQueue", levels and 3)
+        if (levels shr 2 == 3) increment("youtubeBusyReports")
+        if (levels and 3 == 3) increment("zapBusyReports")
         if (timeNs > 0) increment("receipts")
     }
 
@@ -173,17 +194,25 @@ internal class Stats {
         controller.recoveryReset?.let { increment(it.counter) }
     }
 
+    /** Fixed numeric fields only. Keep this list in sync with relay.history. */
+    @Synchronized fun performance() = listOf(
+        "targetVideoKbps", "encodedKbps", "sentKbps", "cameraHolds", "heldFrames",
+        "missed", "discardedVideo", "publishOverflows", "publishRetries", "ackOverdueMs", "oldestMs"
+    ).map { value(it).coerceIn(0, Int.MAX_VALUE.toLong()).toInt() }
+
     @Synchronized fun mediaCounters() = listOf(
         "playoutLeadUs", "lateDecode", "repeats", "missed", "monitorDrops", "audioOverflow",
+        "encodedKbps", "sentKbps", "cameraHolds", "cameraResumes", "heldFrames", "audioOverlapPackets",
         "ceilingKbps", "targetVideoKbps", "rateChanges", "oldestMs", "ackOverdueMs", "publishOverflows",
         "publishRetries", "sentVideo", "sentVideoBytes", "sentAudio", "receipts", "swaps", "htmlFrames",
-        "directRenderFrames", "rendered", "overlayLatches", "overlayRepeats",
+        "youtubeQueue", "zapQueue", "youtubeBusyReports", "zapBusyReports", "pacedKeyframes", "pacingCreditUs",
+        "cameraWatchdogs", "headlessTransitions", "discardedVideo", "directRenderFrames", "rendered", "overlayLatches", "overlayRepeats",
         "realtimeEncoder", "realtimeDecoder", "realtimeFallbackEncoder", "realtimeFallbackDecoder",
         "lowLatencyAdvertised", "decodePastTarget", "previewSwapOverFrame",
         "lateAtInput", "lateAtSubmit", "lateAtOutput", "lateUnmatched",
         "previewReadyTimeout", "previewReadTimeout", "previewDropped", "overlayPaintMaxMs"
     ).joinToString(" ") { "$it=${value(it)}" } +
-        " recoveryMs=$recoveryMs recoveryDelayMs=$recoveryDelayMs " +
+        " audioHealth=${audioLevel().ordinal} recoveryMs=$recoveryMs recoveryDelayMs=$recoveryDelayMs " +
         RecoveryReset.entries.joinToString(" ") { "${it.counter}=${value(it.counter)}" }
 
     fun diagnostics(): String {
@@ -198,6 +227,7 @@ internal class Stats {
         val repeated: Long
         val overlayRepeats: Long
         val target: String
+        val window: String
         synchronized(this) {
             elapsed = ((System.nanoTime() - data.optLong("startedNs")) / 1_000_000_000.0).coerceAtLeast(1.0)
             camera = value("source")
@@ -208,6 +238,10 @@ internal class Stats {
             missed = value("missed")
             repeated = value("repeats")
             overlayRepeats = value("overlayRepeats")
+            val encoded = data.optInt("encodedKbps")
+            val sent = data.optInt("sentKbps")
+            window = if (encoded > 0 && sent > 0 && recentReceipt() && !data.optBoolean("streamPaused"))
+                "\nLast 10 s    Encoded $encoded kb/s    Sent $sent kb/s" else ""
             target = when {
                 data.optBoolean("rateRejected") -> "   •   Auto unavailable"
                 data.optBoolean("adaptive") -> "   •   Target " + data.optInt("targetVideoKbps") + " kb/s"
@@ -218,19 +252,19 @@ internal class Stats {
             "Session  %d s    •    FPS    Camera %.1f    Program %.1f    HTML %.1f    TV %.1f",
             elapsed.toInt(), camera / elapsed, program / elapsed, html / elapsed, tv / elapsed)
         val rate = (sentBytes * .008 / elapsed).toInt()
-        return "$averages\nMissed $missed    Repeated $repeated    HTML repeats $overlayRepeats    Video $rate kb/s$target"
+        return "$averages\nMissed $missed    Repeated $repeated    HTML repeats $overlayRepeats    Video $rate kb/s$target$window"
     }
 
     @Synchronized fun routeLabel(): String {
         if (!recentReceipt()) return "Waiting for relay receipt    •    Playback and Nostr status unknown"
-        fun hint(key: String) = when (data.optInt(key)) {
+        fun hint(key: String, queue: String) = if (data.optInt(queue) == 3) "backlogged" else when (data.optInt(key)) {
             0 -> "off"
             1 -> "connecting"
             2 -> "sending"
             3 -> "ingest accepted"
             else -> "retrying"
         }
-        return "YouTube " + hint("youtubeRoute") + "    •    zap.stream " + hint("zapRoute") +
+        return "YouTube " + hint("youtubeRoute", "youtubeQueue") + "    •    zap.stream " + hint("zapRoute", "zapQueue") +
             "    •    Playback and Nostr status unknown"
     }
 
@@ -270,16 +304,23 @@ internal class Stats {
 
     @Synchronized fun label(stopped: Boolean = false): String {
         if (!stopped && data.optString("scene") == "html" && !data.has("error")) {
-            val overlay = if (data.optBoolean("overlaySynchronized")) "HTML connected" else "Waiting for HTML"
+            val overlay = when {
+                data.optBoolean("cameraHeld") -> "HTML hidden"
+                data.optBoolean("overlaySynchronized") -> "HTML connected"
+                else -> "Waiting for HTML"
+            }
+            val breakNs = data.optLong("breakUntilNs") - System.nanoTime()
             val mode = when {
+                breakNs > 0L -> "Update break · resume within " + (breakNs / 1_000_000_000L) + " s"
                 data.optBoolean("streamProblem") -> "Paused   •   Check relay"
                 data.optBoolean("streamPaused") -> "Streaming paused"
-                data.optBoolean("broadcast") -> if (recentReceipt()) "Relay receiving    •    Camera audio"
+                data.optBoolean("broadcast") -> if (recentReceipt()) "Relay receiving"
                     else "Broadcast    •    " + data.optString("publish", "Starting")
                 data.optBoolean("encoderEnabled") -> "Private verification"
                 else -> "Preview only"
             }
-            return "Camera   •   1080p30   •   $overlay   •   " + mode
+            val source = if (data.optBoolean("cameraHeld")) "Camera reconnecting" else "1080p30"
+            return "$source   •   $overlay   •   $mode   •   " + audioLevel().label
         }
         val heading = when {
             data.has("error") -> "Stopped   •   " + data.optString("error") + "   •   "

@@ -210,6 +210,7 @@ internal class VideoEncoder(
     private val running = AtomicBoolean(true)
     private val worker = Thread(::drain, "G1-AVC")
     private val buffers = if (local == null) EncodedBuffers(true) else null
+    private val videoWindow = VideoWindow()
     private val adaptive = if (rate.adaptive) AdaptiveRate(rate.ceiling) else null
 
     private fun adjust(now: Long) {
@@ -221,7 +222,7 @@ internal class VideoEncoder(
                 codec.setParameters(Bundle().apply {
                     putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, kbps * 1000)
                 })
-                stats.put("targetVideoKbps", kbps)
+                stats.videoTarget(kbps)
                 stats.increment("rateChanges")
                 true
             } catch (_: RuntimeException) {
@@ -235,7 +236,7 @@ internal class VideoEncoder(
     init {
         stats.put("ceilingKbps", rate.ceiling)
         stats.put("adaptive", rate.adaptive)
-        stats.put("targetVideoKbps", rate.kbps)
+        stats.videoTarget(rate.kbps)
         val format = MediaFormat.createVideoFormat(AVC, WIDTH, HEIGHT).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, SURFACE)
             setInteger(MediaFormat.KEY_BIT_RATE, rate.kbps * 1000)
@@ -297,8 +298,11 @@ internal class VideoEncoder(
                     if (sample != null) {
                         stats.trace { "e,${sample.ptsUs},${System.nanoTime()},${sample.size}" }
                         stats.increment("encodedFrames")
+                        val now = System.nanoTime()
+                        val target = stats.targetKbps
+                        videoWindow.sample(now, sample.size, target)?.let { stats.videoRate("encodedKbps", target, it) }
                         publisher?.offer(sample)
-                        adjust(System.nanoTime())
+                        adjust(now)
                         if (mux != null) {
                             info.offset = 0
                             mux.writeSampleData(track, ByteBuffer.wrap(sample.bytes), info)

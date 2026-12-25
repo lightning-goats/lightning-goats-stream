@@ -41,7 +41,9 @@ The script runs offline release assembly, unit tests and lint. It signs locally 
 
 Only update off air with explicit deployment approval. Use an in-place `adb install -r` on the selected Shield. Never uninstall for a signature mismatch. Check pairing, saved camera, HOME route and preview before starting another broadcast. The release disables the lab control socket, including enrollment and synthetic exercises. If re-enrollment is needed, plan a same-key maintenance build with an equal or higher version code. Avoid the debug installer on a production Shield.
 
-For a coordinated short interruption, preload the verified APK with Android’s package installer using a package-bound replacement session. Keep the session uncommitted while live. Match the device, installed APK hash and session record again before switching. With the operator at the TV, wait for **Pause streaming** and confirm the foreground Activity reports paused and no longer streaming. Commit the session and launch the Activity together. Verify the installed base APK hash, saved camera and pairing. The operator can select **Go live… → Start broadcast** directly from standby. Provider continuity is not guaranteed.
+For an already upgraded Shield and LG1, see the [update break procedure](operator.md#updating-the-shield-during-a-broadcast-v28-and-compatible-lg1).
+
+For a coordinated short interruption on legacy versions, preload the verified APK with Android’s package installer using a package-bound replacement session. Keep the session uncommitted while live. Match the device, installed APK hash and session record again before switching. With the operator at the TV, wait for **Pause streaming** and confirm the foreground Activity reports paused and no longer streaming. Commit the session and launch the Activity together. Verify the installed base APK hash, saved camera and pairing. The operator can select **Go live… → Start broadcast** directly from standby. Provider continuity is not guaranteed.
 
 For read-only counters with the Activity open, run
 

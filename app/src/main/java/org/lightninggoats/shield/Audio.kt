@@ -51,6 +51,7 @@ internal class Audio(
 
     fun start() { monitor.start(); worker.start() }
     fun input(unit: AccessUnit) {
+        stats.cameraMeter.packet(System.nanoTime())
         if (!queue.offer(unit)) stats.increment("audioOverflow")
         stats.put("audioQueue", queue.size)
     }
@@ -203,10 +204,17 @@ internal class Audio(
             PcmTimeline.Action.ACCEPT -> Unit
         }
         sampleClock.prepare(sampleRate, outputTime.correctionUs)
+        var peak = 0
+        var clipped = 0
+        var frames = 0
         // Rational linear interpolation with the remainder carried across packet boundaries.
         while (data.hasRemaining()) {
             val left = sample(data).toInt()
             val right = if (channels == 1) left else sample(data).toInt()
+            val magnitude = maxOf(kotlin.math.abs(left), kotlin.math.abs(right))
+            peak = maxOf(peak, magnitude)
+            if (magnitude >= 32760) clipped++
+            frames++
             sampleClock.input()
             while (sampleClock.next()) {
                 sampleClock.writeStereo(pcm, left, right, previousLeft, previousRight)
@@ -225,6 +233,7 @@ internal class Audio(
             previousLeft = left
             previousRight = right
         }
+        stats.cameraMeter.pcm(System.nanoTime(), sampleRate, frames, peak, clipped)
     }
 
     override fun close() {

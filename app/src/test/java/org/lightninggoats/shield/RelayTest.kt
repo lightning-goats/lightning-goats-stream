@@ -9,6 +9,16 @@ import java.nio.ByteBuffer
 import java.util.Base64
 
 class RelayTest {
+    @Test fun onlyExplicitCapabilityEnablesUpdateBreak() {
+        val hello = ByteArray(47) + "LG-SLATE-60/1".toByteArray() + ByteArray(100)
+        assertTrue(SlateProtocol.offered(hello, 47))
+        assertFalse(SlateProtocol.offered(hello, 46))
+        assertFalse(SlateProtocol.offered(hello, hello.size))
+        assertFalse(SlateProtocol.offered(ByteArray(1536), 47))
+        assertEquals("lgEnd", SlateProtocol.finish(false))
+        assertEquals("lgBreak", SlateProtocol.finish(true))
+    }
+
     @Test fun overflowRequiresFreshIdrAndRejectsLateAudio() {
         val gate = RelayRecovery()
         fun frame(pts: Long, video: Boolean, key: Boolean, time: Long) =
@@ -32,6 +42,76 @@ class RelayTest {
         assertTrue(queue.offer(Packet(true, byteArrayOf(), 0, true, 0)))
         assertTrue(queue.offer(Packet(true, byteArrayOf(), 1, false, 4000000000L)))
         assertFalse(queue.offer(Packet(true, byteArrayOf(), 2, false, 4000000001L)))
+    }
+
+    @Test fun keyframeReserveUsesOnlySurplusTimeAndResetsOnPressureOrStall() {
+        fun run(clear: Boolean, key: Boolean, stall: Boolean = false, gap: Long = 90_000_000L): Long {
+            var now = 0L
+            var blocked = false
+            val sink = object : ByteArrayOutputStream() {
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    if (blocked) { now += 11_000_000; blocked = false }
+                    super.write(b, off, len)
+                }
+            }
+            val sender = RelayPacer(sink, 4000, { now }, { now += it })
+            repeat(3) {
+                sender.beginFrame(true, true, false)
+                sender.write(ByteArray(100))
+                sender.endFrame()
+                now += gap
+            }
+            blocked = stall
+            sender.beginFrame(true, clear, key)
+            val input = ByteArray(300000) { it.toByte() }
+            sender.write(input)
+            sender.endFrame()
+            assertArrayEquals(input, sink.toByteArray().copyOfRange(300, 300300))
+            val saved = sender.savedNs
+            sender.beginFrame(true, true, true)
+            sender.write(input)
+            sender.endFrame()
+            if (key || !clear) assertEquals(0L, sender.savedNs)
+            return saved
+        }
+        assertEquals(32768L * 2000, run(true, true))
+        assertEquals(0L, run(false, true))
+        assertEquals(0L, run(true, false))
+        assertEquals(0L, run(true, true, stall = true))
+        assertEquals(0L, run(true, true, gap = 101_000_000))
+        assertEquals(0L, run(true, true, gap = 2_000_000))
+    }
+
+    @Test fun keyframeAccelerationDoesNotIncreaseTheInitialBurst() {
+        fun schedule(enabled: Boolean): List<Long> {
+            val times = mutableListOf<Long>()
+            var now = 0L
+            val output = object : ByteArrayOutputStream() {
+                override fun write(data: ByteArray, off: Int, len: Int) {
+                    times.add(now)
+                }
+            }
+            val pacer = RelayPacer(output, 4000, { now }, { now += it })
+            repeat(3) {
+                pacer.beginFrame(true, enabled, false)
+                pacer.write(ByteArray(100))
+                pacer.endFrame()
+                now += 90_000_000
+            }
+            times.clear()
+            pacer.beginFrame(true, enabled, true)
+            pacer.write(ByteArray(2360 * 130))
+            pacer.endFrame()
+            return times
+        }
+        val normal = schedule(false)
+        val faster = schedule(true)
+        assertEquals(normal.size, faster.size)
+        assertEquals(normal.count { it == normal.first() }, faster.count { it == faster.first() })
+        for (i in 1 until normal.size) {
+            assertTrue((faster[i] - faster[i - 1]) * 5 >= (normal[i] - normal[i - 1]) * 4)
+        }
+        assertEquals(32768L * 2000, normal.last() - faster.last())
     }
 
     @Test fun relayPacingPreservesBytesAndDoesNotBankIdleTime() {

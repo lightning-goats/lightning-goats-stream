@@ -248,3 +248,30 @@ internal class Scene(fixture: Boolean) : Composition {
             }"""
     }
 }
+
+/** A held image is always labeled in both the outgoing program and the TV view. */
+internal class CameraNotice {
+    private val id = texture(GL_TEXTURE_2D)
+    init {
+        val image = Bitmap.createBitmap(640, 88, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        canvas.drawColor(Color.rgb(18, 22, 28))
+        canvas.translate(0f, 88f)
+        canvas.scale(1f, -1f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = 40f
+        }
+        canvas.drawText("Camera reconnecting", 320f, 58f, paint)
+        GLUtils.texImage2D(GL_TEXTURE_2D, 0, image, 0)
+        image.recycle()
+    }
+
+    fun draw(blit: Quad) {
+        glViewport((WIDTH - 640) / 2, (HEIGHT - 88) / 2, 640, 88)
+        blit.draw(id)
+        glViewport(0, 0, WIDTH, HEIGHT)
+    }
+}

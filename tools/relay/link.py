@@ -154,6 +154,12 @@ def dispatch(role, action, data, ready):
     if role == "lg1" and action in ("youtube-status", "youtube-set", "youtube-clear"):
         from .trial import trial_key
         return trial_key(root, action, data)
+    if role == "lg1" and action == "history" and not data:
+        from .history import recent
+        records = recent(root)
+        for offset in range(0, len(records), 30):
+            ready({"rows": records[offset:offset+30]})
+        return {"count": len(records)}
     if role == "lg1" and action in ("station-status", "youtube-save", "release", "disarm"):
         from .station_service import operate
         return operate(root, action, data)

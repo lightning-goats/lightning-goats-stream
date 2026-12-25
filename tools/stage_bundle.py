@@ -15,7 +15,7 @@ import tempfile
 
 COMMON = "__init__ rtmp security status link access handoff station_service install_station"
 ROLES = {"home": "watcher passage announcement home_job",
-         "lg1": "publisher ownership nginx egress routes ingress edge trial"}
+         "lg1": "publisher ownership nginx egress routes continuity history ingress edge trial"}
 IDENTIFIER = "6c7719d0ba32e00b563ec70bd43dad11960fa9c4"
 NGINX = "1.30.9"
 LIMIT = 12 * 1024 * 1024
@@ -32,7 +32,7 @@ def allowed(role):
         result.update(("watch/nostr-stream", "watch/check_event.py", "watch/nostr-stream-zap",
                        "watch/yt-dlp", "licenses/yt-dlp.txt"))
     else:
-        result.update(("module/ngx_rtmp_module.so", "licenses/nginx.txt", "licenses/rtmp.txt"))
+        result.update(("relay/reconnecting.avc", "module/ngx_rtmp_module.so", "licenses/nginx.txt", "licenses/rtmp.txt"))
     return result
 
 

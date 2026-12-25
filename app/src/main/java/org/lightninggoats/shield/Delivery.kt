@@ -20,6 +20,7 @@ internal class Delivery(
     private var videoFormat: MediaFormat? = null
     private var audioFormat: MediaFormat? = null
     private var lastWriter: Publisher? = null
+    val canBreak get() = active?.writer?.canBreak == true
     val sending get() = active != null
     val broadcast get() = active?.config?.broadcast == true
     val relay get() = active?.config?.relay != null
@@ -29,7 +30,7 @@ internal class Delivery(
         audioReady = hasAudio
         if (first) {
             if (initial.publish) start(initial, -1L)
-        } else active?.writer?.reset()
+        } else if (!hasAudio || !relay) active?.writer?.reset()
     }
 
     @Synchronized fun resume(plan: RelayPlan) {
@@ -46,6 +47,7 @@ internal class Delivery(
         audioFormat?.let { writer.format(false, it) }
         paused = false
         stats.put("broadcast", config.broadcast)
+        stats.put("breakUntilNs", 0L)
         stats.put("streamPaused", false)
         stats.put("streamProblem", false)
         stats.put("encoderEnabled", true)
@@ -62,14 +64,15 @@ internal class Delivery(
         if (active?.writer === writer) pause(true)
     }
 
-    @Synchronized fun pause(problem: Boolean = false): Boolean {
+    @Synchronized fun pause(problem: Boolean = false, update: Boolean = false): Boolean {
         val previous = active ?: return false
-        if (previous.config.relay == null || stopped) return false
+        if (previous.config.relay == null || stopped || update && !previous.writer.canBreak) return false
         active = null
         paused = true
-        previous.writer.cancel()
+        previous.writer.cancel(update)
         stats.put("broadcast", false)
         stats.put("encoderEnabled", false)
+        stats.put("breakUntilNs", if (update) System.nanoTime() + 60_000_000_000L else 0L)
         stats.put("streamPaused", true)
         stats.put("streamProblem", problem)
         stats.put("publish", "Paused")

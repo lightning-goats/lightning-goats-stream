@@ -63,7 +63,8 @@ def sample(role):
             raise ValueError('Stale health')
         outputs = health.get('outputs',{})
         basic = outputs.get('zap',{}).get('tls') is False and outputs.get('youtube',{}).get('tls') is True
-        report['outputs'] = {k:{f:v[f] for f in ('connections','failures','sent_bytes','recent_send','connected')
+        report['outputs'] = {k:{f:v[f] for f in ('connections','failures','sent_bytes','recent_send','connected',
+                                                    'queue_level','unsent_bytes','user_timeout')
                                 if type(v.get(f)) in (int,bool)} for k,v in outputs.items() if k in ('youtube','zap')}
     filters = '( sport = :31935 or dport = :31935' + ('' if home else ' or dport = :1935 or dport = :443 or dport = :4433') + ' )'
     raw = subprocess.check_output(['ss','-HntipO', filters], text=True)

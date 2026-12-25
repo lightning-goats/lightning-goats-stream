@@ -14,6 +14,7 @@ The [preview release](https://github.com/lightning-goats/lightning-goats-stream/
 | Mute TV or Unmute TV | Change local sound. The broadcast still contains the camera audio. |
 | Back | Close a dialog, settings or controls first. Back from a clean view or standby closes the task. Live exit requires confirmation. |
 | Exit | Release camera and codecs, then return to the launcher. A fresh launch starts off air. |
+| Settings → Update break | Keep a compatible relay sending a labeled slate for up to 60 seconds during an app update. [Update procedure](docs/operator.md#updating-the-shield-during-a-broadcast-v28-and-compatible-lg1). |
 | Settings → Hold broadcasts | Block live starts across launches until a manual release. Private preview stays available. |
 
 The Shield reads a single RTSP/TCP stream, decodes it in hardware, composites the WebView and camera at a shared 30 Hz target and encodes a single 1920×1080 AVC program with AAC. The Shield sends the encrypted stream [directly to LG1 over WireGuard or via HOME](docs/station.md#direct-lg1-and-home-fallback). A separate nginx process on LG1 forwards the same media to YouTube and zap.stream. HOME checks publisher activity and owns Nostr signing and publication. Fedora provides setup, test supervision and independent playback checks. No part of the broadcast needs a Fedora transcode or the OBS laptop.

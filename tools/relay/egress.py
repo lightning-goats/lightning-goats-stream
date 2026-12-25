@@ -2,9 +2,12 @@
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
+import fcntl
 import ipaddress
 import re
 import socket
+import struct
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -64,6 +67,75 @@ class Target:
                 f"tcUrl={self.endpoint} playPath={self.key};")
 
 
+def bound_provider_socket(writer):
+    """Limit zero-window and unacknowledged stalls on this connection only."""
+    sock = writer.get_extra_info("socket")
+    if sock is not None and hasattr(socket, "TCP_USER_TIMEOUT"):
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 15000)
+            return True
+        except OSError:
+            pass
+    return False
+
+
+async def close_stream(writer):
+    try:
+        writer.close()
+        await asyncio.wait_for(writer.wait_closed(), .5)
+    except (OSError, TimeoutError, RuntimeError, asyncio.CancelledError) as error:
+        # close() can leave the transport flushing a peer that never reads.
+        writer.transport.abort()
+        if isinstance(error, asyncio.CancelledError):
+            raise
+
+
+def unsent_bytes(writer):
+    """Linux SIOCOUTQNSD excludes bytes in flight. Include asyncio backlog."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        sock = writer.get_extra_info("socket")
+        if sock is None:
+            return None
+        raw = fcntl.ioctl(sock.fileno(), 0x894B, bytes(4))
+        return struct.unpack("=I", raw)[0] + writer.transport.get_write_buffer_size()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def total_retrans(writer):
+    """Linux tcp_info.tcpi_total_retrans, cumulative segments for this connection."""
+    if not sys.platform.startswith("linux") or not hasattr(socket, "TCP_INFO"):
+        return None
+    try:
+        sock = writer.get_extra_info("socket")
+        info = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 104) if sock else b""
+        return struct.unpack_from("=I", info, 100)[0] if len(info) >= 104 else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+class Backlog:
+    """Private receipt codes: unknown, clear, transient, sustained."""
+    def __init__(self):
+        self.since = None
+        self.level = 0
+
+    def sample(self, size, now):
+        if size is None or size <= 65536:
+            self.since = None
+            self.level = 0 if size is None else 1
+        elif size >= 262144:
+            if self.since is None:
+                self.since = now
+            self.level = 3 if now - self.since >= 1 else 2
+        elif self.level != 3:
+            self.since = None
+            self.level = 2
+        return self.level
+
+
 class Bridge:
     """nginx does the RTMP work. The bridge only carries a fixed TCP stream.
 
@@ -85,6 +157,9 @@ class Bridge:
         self.connections = self.accepted = self.failures = self.sent = self.received = 0
         self.connected = self.publishing = False
         self.last_write = 0
+        self.retrans = -1
+        self.queue = (0, 0, 0)
+        self.timeout_enabled = False
         self.active = None
         self.loop = None
         self.thread = threading.Thread(target=self._run, name=f"{target.name}-tls", daemon=True)
@@ -140,6 +215,19 @@ class Bridge:
         options = dict(ssl=self.context, server_hostname=u.hostname, ssl_handshake_timeout=4) if self.context else {}
         return await asyncio.open_connection(host, port, limit=65536, **options)
 
+    async def observe(self, writer):
+        backlog = Backlog()
+        prior = 0
+        while True:
+            now = time.monotonic()
+            size = unsent_bytes(writer)
+            count = total_retrans(writer)
+            if count is not None:
+                self.retrans = max(0, self.retrans) + max(0, count - prior)
+                prior = count
+            self.queue = (now, backlog.sample(size, now), size or 0)
+            await asyncio.sleep(.25)
+
     async def connection(self, reader, local):
         if self.active is not None or self.stop.is_set() or (self.permitted and not self.permitted.is_set()):
             local.close()
@@ -147,13 +235,17 @@ class Bridge:
         self.active = asyncio.current_task()
         upstream = None
         copying = []
+        observer = None
         try:
             async with asyncio.timeout(7):
                 reply, upstream = await self.open()
+            self.timeout_enabled = bound_provider_socket(upstream)
+            self.last_write = 0
             self.connections += 1
             self.connected = True
             for writer in (local, upstream):
                 writer.transport.set_write_buffer_limits(high=131072, low=32768)
+            observer = asyncio.create_task(self.observe(upstream))
             copying = [asyncio.create_task(self.pipe(reader, upstream, True)),
                        asyncio.create_task(self.pipe(reply, local, False))]
             done, _ = await asyncio.wait(copying, return_when=asyncio.FIRST_COMPLETED)
@@ -163,16 +255,16 @@ class Bridge:
             self.failures += 1
         finally:
             self.connected = self.publishing = False
-            for job in copying:
+            tasks = copying + ([observer] if observer else [])
+            for job in tasks:
                 job.cancel()
-            if copying:
-                await asyncio.gather(*copying, return_exceptions=True)
-            for writer in (upstream, local):
-                if writer:
-                    writer.close()
-                    with suppress(OSError, TimeoutError):
-                        await asyncio.wait_for(writer.wait_closed(), .5)
-            self.active = None
+            try:
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                await asyncio.gather(*(close_stream(w) for w in (upstream, local) if w))
+            finally:
+                self.queue = (0, 0, 0)
+                self.active = None
 
     async def pipe(self, reader, writer, outbound):
         tail = b""
@@ -195,7 +287,11 @@ class Bridge:
                 tail = data[-24:]
 
     def health(self):
-        return {"tls": self.target.tls, "connected": self.connected, "publish_hint": self.publishing,
+        sampled, level, size = self.queue
+        fresh = self.connected and time.monotonic() - sampled < 1
+        return {"retrans": self.retrans, "queue_level": level if fresh else 0, "unsent_bytes": size if fresh else 0,
+                "user_timeout": self.timeout_enabled, "tls": self.target.tls,
+                "connected": self.connected, "publish_hint": self.publishing,
                 "connections": self.connections, "accepted": self.accepted, "failures": self.failures,
                 "sent_bytes": self.sent, "received_bytes": self.received,
                 "recent_send": self.connected and time.monotonic() - self.last_write < 3}

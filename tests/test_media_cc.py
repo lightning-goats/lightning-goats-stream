@@ -53,3 +53,63 @@ class NetworkSnapshot(unittest.TestCase):
                               cwnd=66, bytes_retrans=1234, notsent=4))
         self.assertEqual(metrics(sample,72,False,False)['path'], 'tls')
         self.assertEqual(metrics(sample.replace(':443 ',':1935 '),72,False,True)['path'], 'zap')
+
+
+class ProviderQueues(unittest.IsolatedAsyncioTestCase):
+    def test_sustained_pressure_and_hysteresis(self):
+        from relay.egress import Backlog
+        monitor = Backlog()
+        trace = [(0, 1), (300000, 2), (300000, 2), (100000, 2),
+                 (300000, 2), (300000, 2), (300000, 2), (300000, 2),
+                 (300000, 3), (110000, 3), (65536, 1), (None, 0)]
+        for index, (size, expected) in enumerate(trace):
+            self.assertEqual(monitor.sample(size, index / 4), expected)
+
+    def test_legacy_receipt_layout(self):
+        from relay.ingress import send_receipt
+        conn = Mock()
+        for y in range(4):
+            for z in range(4):
+                bridges = {"youtube": Mock(), "zap": Mock()}
+                for b, level in zip(bridges.values(), (y, z)):
+                    b.health.return_value = dict(queue_level=level, recent_send=True, publish_hint=True)
+                send_receipt(conn, bridges)
+                raw = conn.sendall.call_args.args[0]
+                self.assertEqual(raw, b"\x03LG" + bytes([y * 4 + z]) +
+                                 b"\x00\x00\x04\x04\x00\x00\x00\x00LG\x03\x03")
+
+    async def test_stuck_close_aborts_and_normal_close_does_not(self):
+        import asyncio
+        from relay.egress import close_stream
+        from unittest.mock import AsyncMock
+        writer = Mock()
+        writer.wait_closed = AsyncMock()
+        await close_stream(writer)
+        writer.transport.abort.assert_not_called()
+        writer.wait_closed = asyncio.Event().wait
+        await asyncio.wait_for(close_stream(writer), 2)
+        writer.transport.abort.assert_called_once()
+
+    async def test_timeout_and_unsent_bytes_on_blocked_loopback(self):
+        import asyncio
+        from relay.egress import bound_provider_socket, unsent_bytes, close_stream
+        with socket.socket() as server:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            server.setblocking(False)
+            _, writer = await asyncio.open_connection(*server.getsockname())
+            peer, _ = await asyncio.get_running_loop().sock_accept(server)
+            with peer:
+                try:
+                    self.assertTrue(bound_provider_socket(writer))
+                    sock = writer.get_extra_info("socket")
+                    self.assertEqual(sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT), 15000)
+                    self.assertEqual(unsent_bytes(writer), 0)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+                    writer.write(bytes(1024 * 1024))
+                    await asyncio.sleep(.05)
+                    self.assertGreater(unsent_bytes(writer), 262144)
+                finally:
+                    await close_stream(writer)
+                self.assertTrue(writer.is_closing())

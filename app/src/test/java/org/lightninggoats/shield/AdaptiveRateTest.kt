@@ -111,9 +111,25 @@ class AdaptiveRateTest {
         }
     }
 
+    @Test fun boostToleratesOnlyIsolatedAckDelaysAndFinishesClean() {
+        fun replay(vararg delays: Long, end: Long = 120000): Int {
+            val rate = AdaptiveRate(5000)
+            for (ms in 0L..end step 100) {
+                val late = if (delays.any { ms - it in 0..100 }) 350L else 0L
+                rate.update(ms, Pressure(session, late, 0, late)) { true }
+            }
+            return rate.target
+        }
+        assertEquals(5000, replay(30000, 90000))
+        assertEquals(4000, replay(30000, 35000))
+        assertEquals(4000, replay(30000, 60000, 90000))
+        assertEquals(4000, replay(119900))
+        assertEquals(5000, replay(119900, end = 125000))
+    }
+
     @Test fun boostRequiresContinuousEvidenceAndTimelyReceipts() {
         for (fault in listOf(null, Pressure(Any(), 0, 0), Pressure(session, 700, 0),
-                Pressure(session, 250, 0, 250))) {
+                Pressure(session, 450, 0, 450))) {
             val rate = AdaptiveRate(5000)
             for (t in 0L..119900L step 100) rate.sample(t, 0)
             rate.update(120000, fault) { fail(); false }
@@ -168,17 +184,20 @@ class AdaptiveRateTest {
     @Test fun recoveryCountersIdentifyEachBrokenWindowOnce() {
         val rate = AdaptiveRate(5000)
         val stats = Stats()
-        fun record(ms: Long, age: Long = 0, ack: Long = 0) {
-            val p = Pressure(session, age, 0, ack)
+        fun record(ms: Long, age: Long = 0, ack: Long = 0, busy: Boolean = false) {
+            val p = Pressure(session, age, 0, ack, busy)
             rate.update(ms, p) { fail(); false }
             stats.pressure(p, rate)
         }
         record(0)
+        record(1, busy = true)
+        record(2, busy = true)
+        record(3)
         record(500, 300)
         record(750)
-        assertTrue(stats.mediaCounters().contains("recoveryMs=750 recoveryDelayMs=250 "))
-        record(800, 250, 250)
-        record(850, 250, 250)
+        assertTrue(stats.mediaCounters().contains("recoveryMs=747 recoveryDelayMs=250 "))
+        record(800, 450, 450)
+        record(850, 450, 450)
         record(900)
         record(950, 700)
         record(1000)
@@ -188,6 +207,45 @@ class AdaptiveRateTest {
         for (t in 3300L..65000L step 100) record(t, if (t % 1000 < 500) 0 else 400)
         val counters = stats.mediaCounters().split(" ").associate { it.substringBefore("=") to it.substringAfter("=") }
         RecoveryReset.entries.forEach { assertEquals(it.name, "1", counters[it.counter]) }
+    }
+
+    @Test fun providerReportsRequireBothDestinationsAndExpire() {
+        val signal = ProviderFeedback()
+        fun report(sec: Int, flags: Int, zap: Int = 3, tag: Int = 0x4c47) {
+            signal.receive(sec * 1_000_000_000L, tag, flags, 3, zap)
+        }
+        report(0, 0, tag = 0) // v27 relay
+        report(1, 5)
+        assertFalse(signal.clear(1_000_000_000))
+        report(2, 5)
+        assertTrue(signal.clear(2_100_000_000))
+        assertFalse(signal.clear(4_100_000_000))
+        report(5, 5)
+        assertFalse(signal.clear(5_000_000_000))
+        report(6, 5, zap = 2)
+        assertFalse(signal.clear(6_000_000_000))
+        report(7, 7)
+        assertTrue(signal.busy(7_000_000_000))
+        assertFalse(signal.busy(9_100_000_000))
+        report(10, 13)
+        assertTrue(signal.busy(10_000_000_000))
+        report(11, 6)
+        assertFalse(signal.busy(11_000_000_000))
+        assertFalse(signal.clear(11_000_000_000))
+        report(12, 255)
+        assertFalse(signal.busy(12_000_000_000))
+    }
+
+    @Test fun congestedProviderHoldsPromotionAndPreservesLocalDownshift() {
+        val rate = AdaptiveRate(5000)
+        for (sec in 0..240) {
+            rate.update(sec * 1000L, Pressure(session, 0, 0, providerBusy = sec >= 120)) { true }
+        }
+        assertEquals(4000, rate.target)
+        rate.update(241000, Pressure(session, 1400, 0, providerBusy = true)) { true }
+        assertEquals(3500, rate.target)
+        for (sec in 242..272) rate.update(sec * 1000L, Pressure(session, 0, 0)) { true }
+        assertEquals(4000, rate.target)
     }
 
     @Test fun rejectedChangeDoesNotRetryOrClaimSuccess() {

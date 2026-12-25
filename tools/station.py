@@ -244,6 +244,8 @@ def state():
     home = invoke("home", "monitor-status")
     for data, keys in ((edge, "paired pending held fresh publisher armed youtube zap plaintext_zap"),
                        (home, "fresh authoritative live notes goal synced error")):
+        if data is edge and "reconnecting" in data:
+            keys += " reconnecting"
         if set(data) != set(keys.split()) or not all(type(v) is bool for v in data.values()):
             raise RunError("Unexpected station status")
     print("LG1", edge, flush=True)
@@ -266,6 +268,24 @@ def permanent(command):
     import time
     if command == "status":
         state()
+    elif command == "history":
+        from relay.history import COLUMNS, valid
+        records = []
+        with session("lg1", "history") as job:
+            while True:
+                batch = receive(job)
+                if batch == {"count": len(records)}:
+                    break
+                chunk = batch.get("rows")
+                if (not isinstance(chunk, list) or not 1 <= len(chunk) <= 30 or
+                        len(records) + len(chunk) > 1440 or not all(map(valid, chunk))):
+                    raise RunError("Unexpected performance data")
+                records.extend(chunk)
+            if job.wait(timeout=5):
+                raise RunError("History read failed")
+        print(",".join(COLUMNS))
+        for row in records:
+            print(",".join(map(str, row)))
     elif command == "public-status":
         if not provider_status():
             raise RunError("Review existing or uncertain provider activity")
@@ -311,7 +331,7 @@ def permanent(command):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="Lightning Goats Stream operator tools")
-    operations = ("status", "youtube-save", "sync-zap", "signer-check", "public-status", "release", "disarm")
+    operations = ("status", "history", "youtube-save", "sync-zap", "signer-check", "public-status", "release", "disarm")
     parser.add_argument("command", choices=operations + ("setup", "stage", "link", "probe", "youtube-set",
                                              "youtube-status", "youtube-clear", "test-window", "enroll", "trial"))
     parser.add_argument("--accept-plaintext-zap-once", action="store_true",

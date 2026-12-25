@@ -23,6 +23,45 @@ Auto tracks the oldest queued packet and overdue LG1 acknowledgements. LG1 ackno
 
 For an isolated hardware check, select Auto 2.5–4 and leave the TV in standby inside the app. Run `.private/venv/bin/python tools/check_adaptive.py` on the configured workstation, optionally with `--deep`. The test uses a disposable lab grant, an RTSP fixture and two loopback receivers. It ends the test and leaves the TV off air.
 
+### v29 bitrate recovery
+
+Only the optional 4 to 5 Mbps promotion tolerates up to two isolated late
+acknowledgments per 120-second window. Each must stay below 450 ms overdue,
+at least ten seconds apart, followed by five clean seconds before promotion.
+The existing downshift, overflow and provider congestion checks still apply.
+Recovery at lower rates retains the 200 ms acknowledgment limit.
+
+## Private performance history (v29)
+
+After the LG1 upgrade, run `./tools/stream history` to read the last 24 hours
+of broadcast counters as CSV. The command uses the existing verified SSH
+path and needs no Shield connection. A header alone means there are no recent
+samples. Keep exports private because they reveal broadcast times.
+
+- Each row represents a UTC minute since the Unix epoch. Missing values are
+  -1. The ten-second video rate fields are zero until a full window completes.
+- The Shield sends eleven integer counters at most once per five seconds over
+  the paired transport. The relay consumes them locally. An older app can
+  still send video and an older gateway receives no extra control messages.
+- Target, encoded and sender rates are video-only kb/s. Provider rates are
+  recent application writes including audio and protocol overhead. They do
+  not establish viewer playback. Unsent queue peaks are bytes. Retransmissions
+  count observed Linux TCP segments on each outgoing provider connection,
+  accumulated across connections in the relay process.
+- Camera holds, held frames, missed slots, discarded video packets, overflows
+  and retries are cumulative for the Shield program. A restart resets them.
+  Missed slots indicate rendering gaps. Discarded video includes startup and
+  reconnect filtering before a fresh IDR. It excludes unknown delivery after
+  a failed socket write. The acknowledgment and queue columns retain the
+  highest sampled delay in each minute. Queue delay includes overdue ACKs.
+- The relay counts holds, resumes and video watchdogs since relay startup.
+  Slate seconds are approximate one-second observations in the current minute.
+  The relay samples the provider queues once a second and saves a rolling
+  record about every ten seconds and on return to idle. A late sample or a
+  restart may miss a brief event. The history uses owner-only files under the
+  private LG1 station directory and expires old records while the relay runs.
+  It stores no camera footage, audio, overlay content, addresses or credentials.
+
 ## Upload buffering
 
 The relay sender paces large keyframes in small writes. Starting in v18 it can save up to 32 KiB of unused sending capacity between healthy media frames. The sustained pacing rate stays at 115% of the selected ceiling plus audio allowance, calculated as `(ceilingKbps + 200) * 115 / 100`. A write lasting at least 10 ms, an idle interval over 100 ms, a new connection, a frame queued over 200 ms, an overdue acknowledgment beyond 200 ms or a relay status receipt older than two seconds clears credit. Upload diagnostics keep strict spacing.

@@ -2,7 +2,29 @@ package org.lightninggoats.shield
 
 /** Sampled on the encoder thread. The first observation of a new connection
  * starts a fresh recovery interval, even after a long pause. */
-internal data class Pressure(val connection: Any, val ageMs: Long, val overflows: Int, val ackOverdueMs: Long = 0)
+internal data class Pressure(val connection: Any, val ageMs: Long, val overflows: Int, val ackOverdueMs: Long = 0,
+                             val providerBusy: Boolean = false)
+
+/** One writer on the authenticated receipt thread. A legacy relay has no
+ * queue tag and retains the original pacing and recovery behavior. */
+internal class ProviderFeedback {
+    private data class Sample(val time: Long, val clear: Boolean, val confirmed: Boolean, val busy: Boolean) {
+        fun fresh(now: Long) = now - time in 0L..2_000_000_000L
+    }
+    @Volatile private var last: Sample? = null
+
+    fun receive(now: Long, tag: Int, flags: Int, youtube: Int, zap: Int): Int {
+        val levels = if (tag == 0x4c47 && flags in 0..15) flags else 0
+        val clear = levels == 5 && youtube == 3 && zap == 3
+        val previous = last
+        val confirmed = clear && previous != null && previous.clear && previous.fresh(now)
+        last = Sample(now, clear, confirmed, levels shr 2 == 3 || levels and 3 == 3)
+        return levels
+    }
+
+    fun clear(now: Long) = last?.let { it.confirmed && it.fresh(now) } == true
+    fun busy(now: Long) = last?.let { it.busy && it.fresh(now) } == true
+}
 
 internal class AdaptiveRate(private val ceiling: Int) {
     private val steps = listOf(2500, 3000, 3500, 4000, 5000)
@@ -56,7 +78,7 @@ internal class AdaptiveRate(private val ceiling: Int) {
 }
 
 internal enum class RecoveryReset(val counter: String) {
-    GAP("recoveryGapResets"), ACK("recoveryAckResets"), QUEUE("recoveryQueueResets"),
+    PROVIDER("recoveryProviderResets"), GAP("recoveryGapResets"), ACK("recoveryAckResets"), QUEUE("recoveryQueueResets"),
     BURST("recoveryBurstResets"), BUDGET("recoveryBudgetResets")
 }
 
@@ -66,6 +88,9 @@ private class RecoveryWindow {
     private var start: Long? = null
     private var previous = 0L
     private var burst: Long? = null
+    private var lateAck = false
+    private var lastLate: Long? = null
+    private var incidents = 0
     var delayedMs = 0L
         private set
     val elapsedMs get() = start?.let { previous - it } ?: 0L
@@ -74,6 +99,9 @@ private class RecoveryWindow {
     fun reset(cause: RecoveryReset? = null) {
         if (start != null) reason = cause
         start = null
+        lastLate = null
+        incidents = 0
+        lateAck = false
         burst = null
         delayedMs = 0
     }
@@ -82,8 +110,16 @@ private class RecoveryWindow {
         if (start != null && ms - previous !in 0L..1000L) reset(RecoveryReset.GAP)
         if (burst != null) delayedMs += ms - previous
         previous = ms
+        // Only the two-minute boost may absorb two small, isolated ACK delays.
+        val late = input.ackOverdueMs > 200
+        if (late && !lateAck) {
+            if (lastLate?.let { ms - it < 10_000 } == true) incidents = 3 else incidents++
+        }
+        lateAck = late
+        if (late) lastLate = ms
         val cause = when {
-            input.ackOverdueMs > 200 -> RecoveryReset.ACK
+            input.providerBusy -> RecoveryReset.PROVIDER
+            late && (windowMs != 120_000L || input.ackOverdueMs >= 450 || incidents > 2) -> RecoveryReset.ACK
             input.ageMs >= 700 -> RecoveryReset.QUEUE
             ms - (burst ?: ms) >= 1000 -> RecoveryReset.BURST
             delayedMs > windowMs / 4 -> RecoveryReset.BUDGET
@@ -93,13 +129,13 @@ private class RecoveryWindow {
             reset(cause)
             return false
         }
-        if (input.ageMs > 200) {
+        if (late || input.ageMs > 200) {
             if (start != null && burst == null) burst = ms
             return false
         }
         burst = null
         val since = start ?: ms.also { start = it }
-        return ms - since >= windowMs
+        return ms - since >= windowMs && lastLate?.let { ms - it >= 5000 } != false
     }
 }
 
