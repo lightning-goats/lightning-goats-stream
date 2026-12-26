@@ -22,6 +22,27 @@ VALUES = (5000, 3902, 3901, 1, 44, 6, 3, 0, 2, 201, 234)
 
 
 class HistoryTest(unittest.TestCase):
+    def test_direction_and_reason_are_numeric(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+        from relay.egress import Bridge
+        bridge = SimpleNamespace()
+        reader = AsyncMock()
+        writer = Mock()
+        reader.read.return_value = b""
+        asyncio.run(Bridge.pipe(bridge, reader, writer, False))
+        self.assertEqual(bridge.last_end, 21)
+        reader.read.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            asyncio.run(Bridge.pipe(bridge, reader, writer, False))
+        self.assertEqual(bridge.last_end, 22)
+        reader.read.side_effect = None
+        reader.read.return_value = b"data"
+        writer.drain = AsyncMock(side_effect=TimeoutError)
+        with self.assertRaises(TimeoutError):
+            asyncio.run(Bridge.pipe(bridge, reader, writer, True))
+        self.assertEqual(bridge.last_end, 13)
+
     def test_validate_fixed_numeric_payload(self):
         payload = REPORT + WIRE.pack(*VALUES)
         self.assertEqual(report(payload), VALUES)

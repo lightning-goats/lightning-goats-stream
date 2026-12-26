@@ -66,10 +66,51 @@ internal class HtmlScene(private val layer: HtmlLayer, fullFrame: Boolean) : Com
         glUniform1i(quad.uniform("page"), 1)
     }
 
-    var cameraHeld = false
+    // During a camera outage, draw the live page last so even transient
+    // payment graphics have priority over the camera status label.
+    private val pageOnly = Quad(vertex = """
+        attribute vec2 position;
+        attribute vec2 uv;
+        uniform mat4 pageMatrix;
+        varying highp vec2 v;
+        void main() {
+            gl_Position = vec4(position, 0., 1.);
+            v = (pageMatrix * vec4(uv, 0., 1.)).xy;
+        }
+    """.trimIndent(), fragment = """
+        #extension GL_OES_EGL_image_external : require
+        precision highp float;
+        varying highp vec2 v;
+        uniform samplerExternalOES image;
+        void main() {
+            gl_FragColor = texture2D(image, v);
+        }
+    """.trimIndent())
+    private val pageOnlyMatrix = pageOnly.uniform("pageMatrix")
+
+    fun drawHeld(source: Int, matrix: FloatArray, ratio: Float, slate: Boolean, notice: CameraNotice, blit: Quad) {
+        val ready = layer.latch()
+        if (slate) {
+            glClearColor(0f, 0f, 0f, 1f)
+            glClear(GL_COLOR_BUFFER_BIT)
+        } else {
+            composite(source, matrix, ratio, false)
+        }
+        notice.draw(blit, slate)
+        if (!ready) return
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+        pageOnly.draw(layer.textureId, GL_TEXTURE_EXTERNAL_OES) {
+            glUniformMatrix4fv(pageOnlyMatrix, 1, false, layer.transform, 0)
+        }
+        glDisable(GL_BLEND)
+    }
 
     override fun draw(source: Int, matrix: FloatArray, slot: Long, ratio: Float) {
-        val ready = layer.latch(!cameraHeld)
+        composite(source, matrix, ratio, layer.latch())
+    }
+
+    private fun composite(source: Int, matrix: FloatArray, ratio: Float, ready: Boolean) {
         quad.draw(source, GL_TEXTURE_EXTERNAL_OES) {
             if (cameraState.changed(matrix)) glUniformMatrix4fv(transform, 1, false, matrix, 0)
             if (ready && pageState.changed(layer.transform)) {

@@ -251,27 +251,37 @@ internal class Scene(fixture: Boolean) : Composition {
 
 /** A held image is always labeled in both the outgoing program and the TV view. */
 internal class CameraNotice {
-    private val id = texture(GL_TEXTURE_2D)
-    init {
-        val image = Bitmap.createBitmap(640, 88, Bitmap.Config.ARGB_8888)
+    // Upload both labels once. A drop never allocates a bitmap on the render path.
+    private val paused = label("Camera paused", 260, 52, 28f)
+    private val reconnecting = label("Camera reconnecting", 640, 88, 40f)
+
+    private fun label(text: String, width: Int, height: Int, size: Float): Int {
+        val id = texture(GL_TEXTURE_2D)
+        val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(image)
         canvas.drawColor(Color.rgb(18, 22, 28))
-        canvas.translate(0f, 88f)
+        canvas.translate(0f, height.toFloat())
         canvas.scale(1f, -1f)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
             typeface = Typeface.DEFAULT_BOLD
-            textSize = 40f
+            textSize = size
         }
-        canvas.drawText("Camera reconnecting", 320f, 58f, paint)
+        canvas.drawText(text, width / 2f, (height - paint.ascent() - paint.descent()) / 2f, paint)
         GLUtils.texImage2D(GL_TEXTURE_2D, 0, image, 0)
         image.recycle()
+        return id
     }
 
-    fun draw(blit: Quad) {
-        glViewport((WIDTH - 640) / 2, (HEIGHT - 88) / 2, 640, 88)
-        blit.draw(id)
+    fun draw(blit: Quad, slate: Boolean) {
+        if (slate) {
+            glViewport((WIDTH - 640) / 2, (HEIGHT - 88) / 2, 640, 88)
+            blit.draw(reconnecting)
+        } else {
+            glViewport(64, 152, 260, 52)
+            blit.draw(paused)
+        }
         glViewport(0, 0, WIDTH, HEIGHT)
     }
 }

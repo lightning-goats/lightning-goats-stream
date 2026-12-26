@@ -20,10 +20,10 @@ from run_g1 import EVIDENCE, exclusive, save
 from shield_relay import enroll
 
 
-def check(deep=False):
+def check(deep=False, provider=False):
     os.umask(0o077)
-    destination = EVIDENCE / ("adaptive-deep.json" if deep else "adaptive.json")
-    report = {"public": False, "samples": [], "deep": deep}
+    destination = EVIDENCE / ("adaptive-provider.json" if provider else "adaptive-deep.json" if deep else "adaptive.json")
+    report = {"public": False, "samples": [], "deep": deep, "provider": provider}
     with exclusive(), tempfile.TemporaryDirectory(dir=ROOT / ".private") as folder:
         d = Device()
         report["apk"] = d.verified_apk()
@@ -52,7 +52,18 @@ def check(deep=False):
                     writer.write(block)
                     await asyncio.wait_for(writer.drain(), 5)
 
-            lab.passage.pipe = limited
+            if provider:
+                # Only the mock zap feedback is congested. The actual passage
+                # stays unthrottled, so a local bottleneck cannot drive this test.
+                bridge = next(b for b in lab.bridges if b.target.name == "zap")
+                health = bridge.health
+
+                def congested():
+                    return dict(health(), queue_level=3 if slow.is_set() else 1)
+
+                bridge.health = congested
+            else:
+                lab.passage.pipe = limited
             c.call("start", fixture=True, preview=True, encode=True, relayTest=True, limit=165)
             start = time.monotonic()
             reduced = recovered = None
@@ -100,7 +111,8 @@ def check(deep=False):
         from statistics import median
         report["measured_kbps"] = {k: median(v) for k, v in rates.items()}
         end = samples[-1]
-        report["verified"] = bool(reduced and recovered and end["connections"] == end["encoderStarts"] == 1
+        report["verified"] = bool(reduced and recovered and end["connections"] == 1
+            and end["encoderStarts"] in (1, 1 + end["rateChanges"])
             and not end["publishOverflows"] and not end["publishRetries"] and
             all(m["verified"] for m in report["receivers"].values()) and
             any(v < report["measured_kbps"].get("4000", 0) * .94 for k, v in report["measured_kbps"].items() if k != "4000"))
@@ -111,5 +123,8 @@ def check(deep=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--deep", action="store_true", help="Hold the bottleneck until the 2.5 Mbps floor")
-    raise SystemExit(check(parser.parse_args().deep))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--deep", action="store_true", help="Hold the bottleneck until the 2.5 Mbps floor")
+    mode.add_argument("--provider", action="store_true", help="Simulate only mock zap queue pressure")
+    args = parser.parse_args()
+    raise SystemExit(check(args.deep, args.provider))

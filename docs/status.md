@@ -1,6 +1,22 @@
 # Lightning Goats Stream · qualification and operator checks
 
-**Ready on the paired Shield. Off air.** [Installed debug APK](../app/build/distributions/lightning-goats-stream-1.1-debug.apk) · [checksum](../app/build/distributions/lightning-goats-stream-1.1-debug.apk.sha256) · [operator guide](operator.md). SHA-256 `2ab356adcbabe17bf0caa984158c17b3b58b0bd3e833b805f21bb01ac70e849b`.
+### v33 camera recovery and live update · 26 December 2026
+
+The Shield runs the signed v33 release with the v32 relay. See [camera recovery](operator.md#signal-loss-during-a-live-broadcast-v33) and [update breaks](operator.md#updating-the-shield-during-a-broadcast-v28-and-compatible-lg1).
+
+- An initial pause did not produce a confirmed relay break. The installer left v32 running. On the subsequent confirmed update break, v33 reopened in 4.75 seconds and the operator resumed publishing within 25 seconds. The installed APK matched the verified build. Pairing and the saved camera were preserved.
+- The YouTube sample showed 1080p30 motion, audio and both expected QR codes. The relay and public discovery indicated zap.stream was live. Its playback endpoint returned HTTP 403, so independent decoding there remains unverified.
+- Both Android variants passed 102 tests each. Lint reported only the existing ChromeOS ABI warning. An offscreen GLES check decoded two synthetic QR codes over both a held background and the black reconnecting screen. Camera loss was simulated locally. No camera outage was induced on the public broadcast.
+
+### v32 private qualification · 26 December 2026
+
+**Deployed off air to the Shield and LG1 before the v33 update.** [Operator guide](operator.md) · [Adaptive bitrate](station.md#adaptive-video). The local non-debug APK matches the v31 signing certificate. The separate LG1 bundle passed local manifest, file and Python checks.
+
+- With two simulated upstream stalls, the longest video arrival gap at the two private receivers fell from 4.075 s to 0.973 s. The longest audio gap fell from 5.319 s to 0.945 s. Both receivers retained one connection. Independent tests also cover delayed keyframes on the original socket, monotonic timestamps, AAC silence, decoding and manual Stop during an early slate.
+- With synthetic 1080p30 on the Shield, simulated sustained queue reports from the mock zap provider alone moved the encoder from 4 to 3.5 and back to 4 Mbps. Measured medians were 4.038 and 3.533 Mbps. Both private receivers decoded 1,606 video and 2,306 audio frames with zero corruption. No queue overflow or relay reconnect occurred.
+- A disposable fixture build injected an encoder drain failure, a failed bitrate restart and a decoder failure. Hardware recreation and rollback retained one connection. Each receiver decoded 829 video and 1,205 audio frames without corruption or packet mismatches. Real driver hangs and public-provider behavior remain unverified. Both disposable packages were removed.
+- All 117 private Python tests passed, along with 99 Android tests per variant and both lint checks. The private harness uses `tools/check_adaptive.py --provider` with an isolated debug installation. Do not replace an on-air release to run it.
+- The installed APK hash, standby pairing and saved camera were verified. The relay is ready for manual TV confirmation. HOME remained unchanged. Use `./tools/stream status` and `./tools/stream public-status` before the next start. For rollback, keep the previous relay release and systemd override backup. Restore that override under maintenance hold. On Android, use a forward-versioned build of the previous source with the same certificate to retain pairing. Fixed bitrate can disable adaptation without a reinstall.
 
 ### Adaptive delivery and HOME networking · 24 December 2026
 

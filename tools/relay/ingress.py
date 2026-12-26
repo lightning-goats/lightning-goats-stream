@@ -11,7 +11,7 @@ import time
 from contextlib import ExitStack, suppress
 
 from .history import HISTORY, REPORT, report
-from .continuity import Continuity, CAPABILITY, ENABLE, END, BREAK
+from .continuity import updated_parameters, Continuity, CAPABILITY, ENABLE, END, BREAK, OUTAGE, RECOVER
 from .rtmp import amf, decode, messages, read, reply, send
 from .security import PORT, credential_hash, local_address, server_context
 
@@ -37,6 +37,10 @@ def _command(incoming, sid, name, transaction):
     return source
 
 
+class EarlyEnd(Exception):
+    """Deliberate stop before the first IDR."""
+
+
 def authorize(conn, stream, lab, verifier, session, remaining, continuity=False):
     first = read(stream, 1)
     if first == UPLOAD[:1]:
@@ -58,7 +62,7 @@ def authorize(conn, stream, lab, verifier, session, remaining, continuity=False)
     app = SCENES[lab]
     marker = ("STUDIO/1/" + app).encode("ascii") + session
     if continuity:
-        marker += CAPABILITY + HISTORY
+        marker += CAPABILITY + HISTORY + OUTAGE + b"LG-STOP/1"
     s1 = bytes(8) + marker + secrets.token_bytes(1528 - len(marker))
     conn.sendall(b"\x03" + s1 + c1)
     if read(stream, 1536) != s1:
@@ -86,6 +90,7 @@ def authorize(conn, stream, lab, verifier, session, remaining, continuity=False)
     value = decode(data)
     if (not isinstance(value, str) or not hmac.compare_digest(credential_hash(value.encode("ascii")), verifier)
             or decode(data) != "live" or data.read(1)):
+        reply(conn, 1, "onStatus", 0, None, {"level": "error", "code": "NetStream.Publish.Denied"})
         raise ValueError("Not authorized")
     reply(conn, 1, "onStatus", 0, None, {"level": "status", "code": "NetStream.Publish.Start"})
     return incoming
@@ -227,6 +232,8 @@ class Gateway:
         self._client = None
         self._guard = threading.Lock()
         self._video_at = None
+        self._media = threading.Lock()
+        self._stall_seconds = 2
         self.watchdogs = 0
         self.performance = (0, None)
         self._worker = None
@@ -237,6 +244,8 @@ class Gateway:
         if grace and (not 1 <= grace <= 60 or media_cap is not None or not lab and seconds is not None):
             raise ValueError("Continuity is for permanent stations or local tests only")
         self.continuity = Continuity(self, grace)
+        self.last_end = 0
+        self.hold_owner = None
         self.media_cap = media_cap
         self.permitted = permitted
         self.first_publish = None
@@ -299,12 +308,20 @@ class Gateway:
     def check_video(self, now):
         # Only negotiated live senders, after a validated IDR. Audio and status
         # messages must not keep a stalled camera transport alive indefinitely.
-        with self._guard:
-            if self._client is not None and self._video_at is not None and now - self._video_at >= 2:
+        if not self._media.acquire(blocking=False):
+            return
+        try:
+            if self._video_at is None:
+                return
+            age = now - self._video_at
+            if age >= self._stall_seconds:
                 self.watchdogs += 1
                 self._video_at = None
-                with suppress(OSError):
-                    self._client.shutdown(socket.SHUT_RDWR)
+                self.interrupt()
+            elif self._stall_seconds == 4 and age >= .75 and not self.continuity.early:
+                self.continuity.hold(outage=True, early=True, silence=True)
+        finally:
+            self._media.release()
 
     def listen(self):
         while not self.stop.is_set() and time.monotonic() < self.until:
@@ -326,7 +343,7 @@ class Gateway:
     def serve(self, raw):
         stage = "handshake"
         authorized = False
-        attached = enabled = lost = sent_video = False
+        attached = enabled = lost = sent_video = resilient = planned = False
         relay = self.continuity
         # Bound total handshake time even if a peer trickles individual bytes.
         deadline = threading.Timer(7, self.interrupt)
@@ -358,14 +375,37 @@ class Gateway:
                 authorized = True
                 self.accepted += 1
                 first = next(incoming)
-                enabled = bool(relay.seconds) and first == ENABLE
+                # Scope delayed cancellation to the original publisher. Only an
+                # authenticated, IDR-validated handover can replace the owner.
+                owner = None
+                if relay.seconds and first[:3] == RECOVER[:3]:
+                    body = first[3]
+                    if len(body) == len(amf("lgCancel")) + 16 and body.startswith(amf("lgCancel")):
+                        if self.hold_owner == body[-16:]:
+                            self.last_end = 1
+                            relay.take()
+                            relay.close()
+                        conn.sendall(b"C")
+                        return
+                    if len(body) == len(RECOVER[3]) + 16 and body.startswith(RECOVER[3]):
+                        owner = body[-16:]
+                        first = RECOVER
+                resilient = bool(relay.seconds) and first == RECOVER
+                enabled = resilient or bool(relay.seconds) and first == ENABLE
                 source = incoming if enabled else chain((first,), incoming)
 
                 def media_only():
-                    nonlocal lost
+                    nonlocal lost, planned
                     for message in source:
                         if enabled and message in (END, BREAK):
-                            lost = message == BREAK
+                            if not attached and message == END:
+                                if self.hold_owner == owner:
+                                    self.last_end = 1
+                                    relay.take()
+                                    relay.close()
+                                raise EarlyEnd
+                            planned = lost = message == BREAK
+                            self.last_end = 2 if planned else 1
                             return
                         if (enabled and sent_video and message[:3] == (20, 1, 0) and
                                 message[3].startswith(REPORT)):
@@ -381,6 +421,7 @@ class Gateway:
                 deadline.cancel()
                 stage = "relay"
                 relay.start(enabled, headers)
+                self.hold_owner = owner
                 self.performance = (0, None)
                 attached = True
                 stage = "media"
@@ -389,11 +430,23 @@ class Gateway:
                     if self.stop.is_set() or time.monotonic() >= self.until:
                         break
                     stage = "forward"
-                    payload = relay.forward(kind, stamp, payload)
-                    if kind == 9:
-                        sent_video = True
-                        if enabled:
-                            with self._guard:
+                    with self._media:
+                        if relay.early and kind == 9:
+                            # A discarded, delayed IDR can carry a format change.
+                            relay.source_parameters = updated_parameters(payload, relay.source_parameters)
+                        if relay.early and not (kind == 9 and keyframe(payload) and
+                                                relay.resume_input(stamp, time.monotonic())):
+                            stage = "media"
+                            continue
+                        # A delayed pre-IDR audio sample cannot follow the silent track.
+                        if kind == 8 and stamp < relay.audio_floor:
+                            stage = "media"
+                            continue
+                        payload = relay.forward(kind, stamp, payload)
+                        if kind == 9:
+                            sent_video = True
+                            if enabled:
+                                self._stall_seconds = 4 if resilient else 2
                                 self._video_at = self.last_packet
                     stage = "media"
                     if self.last_packet >= next_update:
@@ -411,23 +464,30 @@ class Gateway:
                             if len(bucket) >= 30000:
                                 raise ValueError("Private comparison limit")
                             bucket.append(hashlib.sha256(payload).digest())
+        except EarlyEnd:
+            pass
         except (ConnectionError, EOFError, TimeoutError, OSError, ValueError, RuntimeError, StopIteration) as exc:
             lost = stage == "media" and isinstance(exc, (OSError, EOFError))
+            if attached:
+                self.last_end = (3 if isinstance(exc, TimeoutError) else 4 if lost else
+                                 5 if stage == "forward" else 6)
             if not authorized:
                 self.rejected += 1
             elif not self.stop.is_set() and stage != "media":
                 self.failed_stage = stage
                 self.failures += 1
         finally:
-            with self._guard:
+            with self._media:
                 self._video_at = None
             deadline.cancel()
             if deadline.is_alive():
                 deadline.join(1)
             if attached:
                 if enabled and sent_video and lost and not self.stop.is_set() and time.monotonic() < self.until:
-                    relay.hold()
+                    relay.hold(outage=resilient and not planned, silence=resilient)
                 else:
+                    if relay.early:
+                        relay.take()
                     relay.close()
             with self._guard:
                 self._client = None

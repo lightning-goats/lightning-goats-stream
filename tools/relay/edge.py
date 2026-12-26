@@ -97,6 +97,9 @@ def run_relay(root, module, local, peer, seconds, notes, *, keep=lambda: True):
                     raise RuntimeError("Candidate did not connect. Retained the previous accepted routes.")
             state = {"armed": True, "publisher": gateway.ready.is_set(), "pending": pending,
                      "reconnecting": gateway.continuity.holding.is_set(),
+                     "last_end": {"shield": gateway.last_end,
+                                  **{name: bridge.last_end for name, bridge in bridges.items()}},
+                     "early_holds": gateway.continuity.early_holds,
                      "holds": gateway.continuity.holds, "resumes": gateway.continuity.resumes,
                      "direct_available": gateway.direct is not None, "direct_checks": gateway.direct_preflights,
                      "notes_permitted": notes and not pending,
@@ -108,7 +111,8 @@ def run_relay(root, module, local, peer, seconds, notes, *, keep=lambda: True):
                     # A damaged optional history must never interrupt forwarding.
                     state["history_error"] = True
             store_private(root / "health.json", dict(state, observed_at=int(time.time())))
-            short = (state["publisher"], pending, tuple(b.publishing for b in bridges.values()))
+            short = (state["publisher"], pending, tuple(b.publishing for b in bridges.values()),
+                     state["holds"], state["resumes"], tuple(state["last_end"].values()))
             if short != previous:
                 print(json.dumps(state), flush=True)
                 previous = short

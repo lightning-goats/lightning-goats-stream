@@ -23,11 +23,14 @@ internal class Rtsp(
     private var nonceCount = 0
     private lateinit var input: DataInputStream
     private val running = AtomicBoolean(true)
+    @Volatile private var firstCompleteVideo = 0L
     @Volatile private var lastCompleteVideo = 0L
 
     // GL clock checks independently of RTSP reads, including audio-only trickles.
-    fun checkVideo(now: Long) {
-        if (CameraRecovery.stalled(lastCompleteVideo, now) && running.compareAndSet(true, false)) {
+    fun checkVideo(now: Long, lastImage: Long) {
+        val frozen = CameraRecovery.frozen(firstCompleteVideo, lastImage, now)
+        if ((CameraRecovery.stalled(lastCompleteVideo, now) || frozen) && running.compareAndSet(true, false)) {
+            if (frozen) stats.increment("decoderWatchdogs")
             stats.increment("cameraWatchdogs")
             runCatching { socket.close() }
         }
@@ -80,7 +83,10 @@ internal class Rtsp(
             val channel = setup.headers["transport"]?.substringAfter("interleaved=", "")
                 ?.substringBefore('-')?.toIntOrNull() ?: (2*i)
             val reader = RtpReader(track, timeline, stats) {
-                if (track.video) lastCompleteVideo = System.nanoTime()
+                if (track.video) {
+                    lastCompleteVideo = System.nanoTime()
+                    if (firstCompleteVideo == 0L) firstCompleteVideo = lastCompleteVideo
+                }
                 packet(track, it)
             }
             readers[channel] = reader

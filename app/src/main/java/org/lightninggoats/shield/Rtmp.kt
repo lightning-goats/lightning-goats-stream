@@ -176,7 +176,7 @@ internal class MediaPayload : ByteArrayOutputStream(16384) {
     val storage: ByteArray get() = buf
     private val writer = DataOutputStream(this)
 
-    fun encode(packet: Packet) {
+    fun encode(packet: Packet, parameters: ByteArray? = null) {
         reset()
         if (!packet.video) {
             write(0xaf)
@@ -186,6 +186,16 @@ internal class MediaPayload : ByteArrayOutputStream(16384) {
         }
         write(if (packet.key) 0x17 else 0x27)
         writer.writeInt(0x01000000) // AVC NAL units, zero composition offset
+        if (parameters != null) {
+            // avcHeader emits exactly one SPS and one PPS.
+            var pos = 11
+            repeat(2) {
+                val size = parameters.u16(pos)
+                writer.writeInt(size)
+                write(parameters, pos + 2, size)
+                pos += 3 + size
+            }
+        }
         visitNals(packet.bytes, packet.size) { offset, size ->
             if (packet.bytes.u8(offset) and 31 !in 7..9) {
                 writer.writeInt(size)
@@ -244,6 +254,23 @@ internal object SlateProtocol {
         return offered(hello, offset) && start <= hello.size - history.size &&
             history.indices.all { hello[start + it] == history[it] }
     }
+    private val recovery = "LG-OUTAGE-300/1".toByteArray()
+    fun enable(hello: ByteArray, offset: Int): String {
+        val start = offset + capability.size + history.size
+        return if (historyOffered(hello, offset) && start <= hello.size - recovery.size &&
+            recovery.indices.all { hello[start + it] == recovery[it] }) "lgRecover" else "lgContinue"
+    }
+    private val stop = "LG-STOP/1".toByteArray()
+    fun scoped(hello: ByteArray, offset: Int): Boolean {
+        val start = offset + capability.size + history.size + recovery.size
+        return enable(hello, offset) == "lgRecover" && start <= hello.size - stop.size &&
+            stop.indices.all { hello[start + it] == stop[it] }
+    }
+    fun request(owner: ByteArray, cancel: Boolean) = binary {
+        require(owner.size == 16)
+        amf(if (cancel) "lgCancel" else "lgRecover")
+        write(owner)
+    }
     fun report(stats: Stats) = binary {
         amf("lgStats")
         stats.performance().forEach { writeInt(it) }
@@ -254,13 +281,14 @@ internal object SlateProtocol {
 /** Only the protocol-speaking G1 receiver or the pinned Studio gateway.
  * No arbitrary destination URL, server redirect or client-side provider key. */
 private class LabConnection(private val config: LabConfig, private val stats: Stats) : Closeable {
-    class SessionChanged : Exception()
     private external fun tcpInfo(fd: Int, values: LongArray): Boolean
     private val payload = MediaPayload()
     private val counters = if (!BuildConfig.DEBUG) null else runCatching { System.loadLibrary("g1_present"); LongArray(7) }.getOrNull()
     private val socket = Socket()
     private val plan = config.relay
     private val closed = AtomicBoolean()
+    var scoped = false
+        private set
     @Volatile var continuity = false
         private set
     fun finish(update: Boolean) {
@@ -269,11 +297,14 @@ private class LabConnection(private val config: LabConfig, private val stats: St
     private var history = false
     private var lastReport: Long? = null
     fun report(now: Long) {
-        if (!history || lastReport?.let { now - it < 5_000_000_000L } == true) return
+        if (!history || lastReport?.let { now - it < (if (scoped) 1_000_000_000L else 5_000_000_000L) } == true) return
         lastReport = now
         message(20, 1, 0, SlateProtocol.report(stats))
     }
     private val providers = ProviderFeedback()
+    var repeated = false
+    fun providerClear(now: Long) = providers.clear(now)
+    fun sustained(now: Long) = providers.sustained(now)
     fun providerBusy(now: Long) = providers.busy(now)
     @Volatile private var lastReceiptNs = 0L
     private lateinit var input: DataInputStream
@@ -312,7 +343,7 @@ private class LabConnection(private val config: LabConfig, private val stats: St
         if (available) stats.trace { "k,$slot,$connection,${values.joinToString(",")}" }
     }
 
-    fun open() {
+    fun open(owner: ByteArray, cancelOnly: Boolean = false) {
         socket.soTimeout = 3500
         socket.tcpNoDelay = true
         socket.sendBufferSize = 128 * 1024
@@ -330,7 +361,7 @@ private class LabConnection(private val config: LabConfig, private val stats: St
         val hello = ByteArray(1536)
         input.readFully(hello)
         val expected = plan?.challenge() ?: ("G1SINK/" + config.route).toByteArray()
-        if (!hello.copyOfRange(8, 8 + expected.size).contentEquals(expected)) throw SessionChanged()
+        if (!hello.copyOfRange(8, 8 + expected.size).contentEquals(expected)) throw RelaySessionChanged()
         input.readFully(ByteArray(1536))
         output.write(hello)
         message(1, 0, 0, byteArrayOf(0, 0, 16, 0))
@@ -346,7 +377,17 @@ private class LabConnection(private val config: LabConfig, private val stats: St
         expect("NetStream.Publish.Start")
         if (plan?.openEnded == true && SlateProtocol.offered(hello, 8 + expected.size)) {
             history = SlateProtocol.historyOffered(hello, 8 + expected.size)
-            command(1, "lgContinue")
+            if (SlateProtocol.scoped(hello, 8 + expected.size)) {
+                message(20, 1, 0, SlateProtocol.request(owner, cancelOnly))
+                if (cancelOnly) {
+                    require(input.readUnsignedByte() == 67)
+                    return
+                }
+                scoped = true
+            } else {
+                if (cancelOnly) return
+                command(1, SlateProtocol.enable(hello, 8 + expected.size))
+            }
             continuity = true
         }
         if (plan != null) {
@@ -404,13 +445,16 @@ private class LabConnection(private val config: LabConfig, private val stats: St
                 pos += size
             }
             if (head.u8(7) == 20) {
-                require(body.toString(Charsets.ISO_8859_1).contains(token))
+                val response = body.toString(Charsets.ISO_8859_1)
+                if ("NetStream.Publish.Denied" in response) throw RelayDenied()
+                require(response.contains(token))
                 return
             }
         }
         error("No RTMP acknowledgement")
     }
 
+    private var currentHeader: ByteArray? = null
     fun headers(video: ByteArray, audio: ByteArray?) {
         val meta = linkedMapOf("width" to WIDTH, "height" to HEIGHT, "framerate" to FPS,
             "videocodecid" to 7, "videodatarate" to config.videoRate.kbps)
@@ -418,13 +462,17 @@ private class LabConnection(private val config: LabConfig, private val stats: St
             "audiodatarate" to 128, "audiochannels" to 2))
         message(18, 1, 0, binary { amf("@setDataFrame"); amf("onMetaData"); amf(meta) })
         message(9, 1, 0, video)
+        currentHeader = video
         if (audio != null) message(8, 1, 0, byteArrayOf(-81, 0) + audio)
     }
 
     fun sample(packet: Packet, stamp: Int) {
-        require(stamp >= 0 && !closed.get())
-        if (plan != null) check(System.nanoTime() - lastReceiptNs < 8_000_000_000L)
-        payload.encode(packet)
+        require(stamp >= 0)
+        if (closed.get() || plan != null && System.nanoTime() - lastReceiptNs >= 8_000_000_000L)
+            throw java.net.SocketTimeoutException("Relay unavailable")
+        val changed = packet.avc?.takeUnless { it.contentEquals(currentHeader) }
+        payload.encode(packet, changed)
+        if (changed != null) currentHeader = changed
         // The writer owns its own copy now. Release before pacing or any TLS wait.
         packet.recycle()
         message(if (packet.video) 9 else 8, 1, stamp, payload.storage, payload.size())
@@ -523,6 +571,7 @@ internal class Packet(
     val queuedNs: Long = System.nanoTime(), val size: Int = bytes.size,
     private val cache: ArrayBlockingQueue<ByteArray>? = null
 ) {
+    var avc: ByteArray? = null
     private var storage: ByteArray? = bytes
     val bytes get() = checkNotNull(storage)
 
@@ -590,7 +639,8 @@ internal class Publisher(
         val link = connection ?: return null
         if (!accepting) return null
         val overdue = link.overdueMs(now)
-        return Pressure(link, maxOf(packets.oldestMs(now), overdue), overflows.get(), overdue, link.providerBusy(now))
+        return Pressure(link, maxOf(packets.oldestMs(now), overdue), overflows.get(), overdue, link.providerBusy(now),
+            link.sustained(now), link.providerClear(now), link.repeated)
     }
     private val active = AtomicBoolean(true)
     @Volatile private var accepting = false
@@ -601,6 +651,8 @@ internal class Publisher(
     @Volatile private var connection: LabConnection? = null
     val canBreak get() = accepting && connection?.continuity == true
     @Volatile private var updateBreak = false
+    private val owner = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+    @Volatile private var scoped = false
     private val worker = Thread(::send, "G1-RTMP")
 
     fun start(hasAudio: Boolean) {
@@ -656,6 +708,7 @@ internal class Publisher(
         var failedAttempts = 0
         val target = if (config.relay == null) "G1" else "relay"
         var number = 0
+        var lastReconnect: Long? = null
         while (active.get()) {
             val link = LabConnection(config, stats)
             connection = link
@@ -663,7 +716,13 @@ internal class Publisher(
             try {
                 if (!active.get()) break
                 stats.put("publish", "Connecting to " + target)
-                link.open()
+                link.open(owner)
+                scoped = link.scoped
+                if (number > 0) {
+                    val now = System.nanoTime()
+                    link.repeated = lastReconnect?.let { now - it <= 60_000_000_000L } == true
+                    lastReconnect = now
+                }
                 if (config.relay != null) {
                     packets.clear(stats)
                     accepting = true
@@ -707,7 +766,7 @@ internal class Publisher(
                             packet.discard(stats)
                             continue
                         }
-                        link.headers(video!!, audio)
+                        link.headers(packet.avc ?: video!!, audio)
                         origin = packet.ptsUs
                         stats.put("publish", "Sending to " + target)
                     }
@@ -757,10 +816,20 @@ internal class Publisher(
                 }
             } catch (exception: Exception) {
                 if (active.get()) {
+                    stats.increment(when (exception) {
+                        is RelayDenied -> "relayDenied"
+                        is RelaySessionChanged -> "relaySessionChanged"
+                        is java.net.SocketTimeoutException -> "relayTimeouts"
+                        is java.io.IOException -> "relayIoErrors"
+                        else -> "relayProtocolErrors"
+                    })
                     stats.increment("publishRetries")
-                    stats.put("publish", "Retry " + exception.javaClass.simpleName)
-                    if (config.relay != null && (exception is LabConnection.SessionChanged ||
-                            exception is javax.net.ssl.SSLHandshakeException || ++failedAttempts >= 10)) {
+                    stats.put("publish", "Reconnecting to relay")
+                    stats.increment(if (exception is javax.net.ssl.SSLHandshakeException)
+                        "relayHandshakeFailures" else "relayTransportFailures")
+                    failedAttempts++
+                    if (config.relay != null && !SignalRecovery.retryRelay(
+                            config.relay.openEnded, failedAttempts, exception)) {
                         fail("checkRelay", exception)
                         break
                     }
@@ -768,7 +837,9 @@ internal class Publisher(
             } finally {
                 accepting = false
                 // Only this worker may write to the buffered RTMP transport.
-                if (!active.get()) runCatching { link.finish(updateBreak) }
+                if (!active.get()) {
+                    runCatching { link.finish(updateBreak) }
+                }
                 link.close()
                 connection = null
                 packets.clear(stats)
@@ -781,11 +852,32 @@ internal class Publisher(
         }
     }
 
+    // No media, no reconnect loop. A lost END (including a stop in backoff)
+    // must not leave a five-minute slate or cancel a newer TV session.
+    private fun confirmStop() {
+        worker.join(2200)
+        if (!scoped) return
+        for (delay in listOf(250L, 1100L, 3200L)) {
+            Thread.sleep(delay)
+            try {
+                LabConnection(config, stats).use { it.open(owner, cancelOnly = true) }
+                return
+            } catch (_: java.io.IOException) {
+                stats.increment("stopRetries")
+            } catch (_: Exception) {
+                return
+            }
+        }
+    }
+
     @Synchronized fun cancel(update: Boolean = false) {
         if (!active.get()) return
         updateBreak = update
         active.set(false)
         packets.clear(stats)
+        if (!update && config.relay?.openEnded == true) {
+            Thread(::confirmStop, "Relay-Cancel").apply { isDaemon = true; start() }
+        }
         val current = connection
         if (current?.continuity == true) {
             // Let an in-flight frame finish and the writer send its final command.

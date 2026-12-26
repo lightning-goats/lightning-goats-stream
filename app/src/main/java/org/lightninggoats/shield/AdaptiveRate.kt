@@ -3,12 +3,13 @@ package org.lightninggoats.shield
 /** Sampled on the encoder thread. The first observation of a new connection
  * starts a fresh recovery interval, even after a long pause. */
 internal data class Pressure(val connection: Any, val ageMs: Long, val overflows: Int, val ackOverdueMs: Long = 0,
-                             val providerBusy: Boolean = false)
+                             val providerBusy: Boolean = false, val sustained: Boolean = false,
+                             val clear: Boolean = true, val repeated: Boolean = false)
 
 /** One writer on the authenticated receipt thread. A legacy relay has no
  * queue tag and retains the original pacing and recovery behavior. */
 internal class ProviderFeedback {
-    private data class Sample(val time: Long, val clear: Boolean, val confirmed: Boolean, val busy: Boolean) {
+    private data class Sample(val time: Long, val clear: Boolean, val confirmed: Boolean, val streak: Int) {
         fun fresh(now: Long) = now - time in 0L..2_000_000_000L
     }
     @Volatile private var last: Sample? = null
@@ -18,12 +19,16 @@ internal class ProviderFeedback {
         val clear = levels == 5 && youtube == 3 && zap == 3
         val previous = last
         val confirmed = clear && previous != null && previous.clear && previous.fresh(now)
-        last = Sample(now, clear, confirmed, levels shr 2 == 3 || levels and 3 == 3)
+        // Count separate LG1 observations, never frame polls or an offline destination.
+        val busy = levels shr 2 == 3 && youtube == 3 || levels and 3 == 3 && zap == 3
+        val streak = if (busy) 1 + (previous?.takeIf { it.fresh(now) }?.streak ?: 0) else 0
+        last = Sample(now, clear, confirmed, streak)
         return levels
     }
 
     fun clear(now: Long) = last?.let { it.confirmed && it.fresh(now) } == true
-    fun busy(now: Long) = last?.let { it.busy && it.fresh(now) } == true
+    fun sustained(now: Long) = last?.let { it.streak >= 3 && it.fresh(now) } == true
+    fun busy(now: Long) = last?.let { it.streak > 0 && it.fresh(now) } == true
 }
 
 internal class AdaptiveRate(private val ceiling: Int) {
@@ -34,6 +39,14 @@ internal class AdaptiveRate(private val ceiling: Int) {
     private var overflows = 0
     private var busySince: Long? = null
     private var nextDrop = 0L
+    private var nextRemoteDrop = 0L
+
+    // Called by the GL owner only after the old drain worker has stopped.
+    fun rollback(kbps: Int) {
+        index = steps.indexOf(kbps).also { require(it >= 0 && kbps <= ceiling) }
+        recovery.reset()
+        disabled = true
+    }
     private val recovery = RecoveryWindow()
     private var disabled = false
     val recoveryMs get() = recovery.elapsedMs
@@ -45,6 +58,7 @@ internal class AdaptiveRate(private val ceiling: Int) {
     fun update(ms: Long, input: Pressure?, apply: (Int) -> Boolean) {
         recovery.reason = null
         if (disabled) return
+        val reconnect = input != null && input.connection !== connection && input.repeated
         if (input == null || input.connection !== connection) {
             recovery.reset()
             connection = input?.connection
@@ -62,7 +76,9 @@ internal class AdaptiveRate(private val ceiling: Int) {
         val next = when {
             lost || age >= 2400 -> 0
             ms >= nextDrop && (age >= 1300 || ms - (busySince ?: ms) >= 500) -> maxOf(0, index - 1)
-            promote -> index + 1
+            ms >= nextRemoteDrop && reconnect -> minOf(index, steps.indexOf(3000))
+            ms >= nextRemoteDrop && input.sustained -> maxOf(0, index - 1)
+            promote && (target < 4000 || input.clear) -> index + 1
             else -> index
         }
         if (next == index) return
@@ -73,6 +89,7 @@ internal class AdaptiveRate(private val ceiling: Int) {
         recovery.reset()
         index = next
         nextDrop = ms + 1500
+        nextRemoteDrop = ms + 10_000
         busySince = null
     }
 }

@@ -70,22 +70,38 @@ internal class Program(
     private fun receive(output: Surface) {
         var attempts = 0
         var initial = true
+        val inputBudget = CodecBudget()
         while (running.get()) {
             var decoder: VideoDecoder? = null
             var audio: Audio? = null
             var opened = false
             val timing = InputTiming()
             var count = 0
-            val session = Rtsp(config, timeline, stats, { tracks ->
-                stage = "decoder"
-                decoder = VideoDecoder(tracks.first(), config, output, timeline, timing, stats, ::fail)
+            lateinit var session: Rtsp
+            val recycling = AtomicBoolean()
+            fun inputFault(where: String, e: Throwable) {
+                if (!running.get() || !recycling.compareAndSet(false, true)) return
+                if (inputBudget.allow(System.nanoTime(), publisher?.persistent == true, e.retryCodec())) {
+                    // This session owns both input codecs and their shared clock.
+                    // Closing its socket unwinds play() and releases them on the RTSP worker.
+                    stats.increment("inputCodecResets")
+                    session.close()
+                } else fail(where, e)
+            }
+            session = Rtsp(config, timeline, stats, { tracks ->
                 val sound = tracks.getOrNull(1)
                 if ((config.relay != null || streaming) && sound == null) {
+                    if (!initial && publisher?.persistent == true) {
+                        stage = "input"
+                        throw java.io.IOException("Waiting for camera audio track")
+                    }
                     fail("cameraAudioMissing", IllegalStateException())
                     return@Rtsp
                 }
+                stage = "decoder"
+                decoder = VideoDecoder(tracks.first(), config, output, timeline, timing, stats, ::inputFault)
                 if (sound != null) {
-                    audio = Audio(sound, publisher, timing, stats, muted, timeline, ::fail).also { it.start() }
+                    audio = Audio(sound, publisher, timing, stats, muted, timeline, ::inputFault).also { it.start() }
                 }
                 publisher?.camera(sound != null, initial)
                 stats.increment("rtspSessions")
@@ -108,8 +124,12 @@ internal class Program(
             } catch (e: Exception) {
                 if (!running.get()) break
                 stats.put("rtspError", e.javaClass.simpleName)
-                if (e is Rtsp.AccessDenied || e is MediaCodec.CodecException ||
-                    (!opened && stage == "decoder") || ++attempts >= 6) {
+                attempts++
+                val recovering = !initial && publisher?.persistent == true
+                if (inputBudget.allow(System.nanoTime(), recovering, e.retryCodec())) {
+                    stats.increment("inputCodecResets")
+                } else if (e is Rtsp.AccessDenied || e is CodecUnavailable || e is MediaCodec.CodecException ||
+                    (!opened && stage == "decoder") || (!recovering && attempts >= 6)) {
                     fail(if (opened) "rtspInput" else stage, e)
                 } else stats.increment("rtspRetries")
             } finally {
@@ -176,10 +196,18 @@ internal class Program(
             }
             val output = Surface(sourceTexture)
             inputSurface = output
+            val adaptive = config.videoRate.takeIf { it.adaptive }?.let { AdaptiveRate(it.ceiling) }
+            val encoderBudget = CodecBudget()
+            val encoderFault = AtomicBoolean()
             fun enableEncoder() {
                 stage = "encoder"
                 val file = if (config.localMux) File(directory, "smoke.mp4") else null
-                val codec = VideoEncoder(stats, publisher, file, config.videoRate, ::fail)
+                val codec = VideoEncoder(stats, publisher, file, config.videoRate, adaptive) { where, e ->
+                    if (encoderBudget.allow(System.nanoTime(), publisher?.persistent == true, e.retryCodec())) {
+                        encoderFault.set(true)
+                        LockSupport.unpark(owner)
+                    } else fail(where, e)
+                }
                 encoder = codec
                 encoded = egl.window(codec.input)
                 check(encoded != EGL_NO_SURFACE)
@@ -205,6 +233,30 @@ internal class Program(
             val duration = config.maxSeconds * 1_000_000_000L
             while (running.get() && (interactive || System.nanoTime() - started < duration)) {
                 publisher?.checkExpiry()
+                val previous = encoder
+                val damaged = encoderFault.getAndSet(false)
+                if (previous != null && (previous.reconfigure || damaged)) {
+                    val priorRate = stats.targetKbps
+                    // Keep the GL context, program clock, audio and transport alive.
+                    egl.current(egl.pbuffer)
+                    eglDestroySurface(egl.display, encoded)
+                    encoded = EGL_NO_SURFACE
+                    encoder = null
+                    previous.close()
+                    if (!running.get()) break
+                    encoderFault.set(false)
+                    try {
+                        enableEncoder()
+                    } catch (e: CodecUnavailable) {
+                        if (adaptive == null || adaptive.target == priorRate ||
+                            publisher?.persistent != true || !running.get()) throw e
+                        adaptive.rollback(priorRate)
+                        stats.increment("rateRollbacks")
+                        enableEncoder()
+                    }
+                    stats.increment(if (damaged) "encoderResets" else "rateRestarts")
+                    stage = "input"
+                }
                 if (publisher?.sending == true && encoder == null) {
                     enableEncoder()
                     stage = "input"
@@ -241,15 +293,16 @@ internal class Program(
                     stats.trace { "g,$slot,${acquired - wake},${transformed - acquired},${start - transformed}" }
                 }
                 val stamp = if (count > 0) sourceTexture.timestamp else previousStamp
-                if (streaming && !config.fixture) source?.checkVideo(start)
-                val mode = camera.frame(start, receiving, count > 0, stamp, streaming && notice != null)
+                if (streaming && !config.fixture) source?.checkVideo(start, camera.lastImage)
+                val mode = camera.frame(start, receiving, count > 0, stamp, streaming && notice != null,
+                    publisher?.persistent == true)
                 if (mode != CameraContinuity.Mode.LIVE) stats.increment("staleSlots")
                 if (mode == CameraContinuity.Mode.STOP) error("Input stalled")
-                val holding = mode == CameraContinuity.Mode.HOLD
+                val slate = mode == CameraContinuity.Mode.SLATE
+                val holding = mode == CameraContinuity.Mode.HOLD || slate
                 if (holding != held) {
                     held = holding
                     stats.put("cameraHeld", held)
-                    if (scene is HtmlScene) scene.cameraHeld = held
                     if (held) stats.increment("cameraHolds")
                     else if (mode == CameraContinuity.Mode.LIVE) {
                         stats.increment("cameraResumes")
@@ -266,8 +319,9 @@ internal class Program(
                 val direct = encoding && surface.get() == null
                 val frame = if (direct) null else tv.acquire()
                 if (frame != null) frame.begin() else glBindFramebuffer(GL_FRAMEBUFFER, 0)
-                scene.draw(image, matrix, slot, aspect)
-                if (held) notice!!.draw(blit)
+                if (held && scene is HtmlScene) {
+                    scene.drawHeld(image, matrix, aspect, slate, notice!!, blit)
+                } else scene.draw(image, matrix, slot, aspect)
                 if (frame != null) glBindFramebuffer(GL_FRAMEBUFFER, 0)
                 if (encoding) {
                     if (frame != null) blit.draw(frame.texture)

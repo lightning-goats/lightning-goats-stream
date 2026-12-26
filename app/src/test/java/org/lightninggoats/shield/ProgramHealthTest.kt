@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProgramHealthTest {
+    @Test fun changedAvcHeaderPrecedesTheNewEncoderIdr() {
+        val media = MediaPayload()
+        val header = ByteArray(11) + byteArrayOf(0, 2, 103, 77, 1, 0, 2, 104, 5)
+        media.encode(Packet(true, byteArrayOf(0, 0, 0, 1, 101, 7), 42, true), header)
+        assertArrayEquals(byteArrayOf(23, 1, 0, 0, 0, 0, 0, 0, 2, 103, 77,
+            0, 0, 0, 2, 104, 5, 0, 0, 0, 2, 101, 7), media.toByteArray())
+    }
+
+    @Test fun frozenDecoderGetsFreshGraceOnEachConnection() {
+        assertFalse(CameraRecovery.frozen(0, second, 10 * second))
+        assertFalse(CameraRecovery.frozen(8 * second, second, 10 * second))
+        assertTrue(CameraRecovery.frozen(second, 6 * second, 10 * second))
+        assertFalse(CameraRecovery.frozen(second, 7 * second, 10 * second))
+    }
+
+    @Test fun scopedStopsRequireFullNegotiationAndNeverRetryDeniedCredentials() {
+        val hello = "LG-SLATE-60/1LG-STATS/1LG-OUTAGE-300/1LG-STOP/1".toByteArray()
+        assertTrue(SlateProtocol.scoped(hello, 0))
+        assertFalse(SlateProtocol.scoped(hello.copyOf(hello.size - 1), 0))
+        val id = ByteArray(16) { it.toByte() }
+        assertArrayEquals(byteArrayOf(2, 0, 8) + "lgCancel".toByteArray() + id, SlateProtocol.request(id, true))
+        assertFalse(SignalRecovery.retryRelay(true, 1, RelayDenied()))
+    }
+
     @Test fun displayWakeHonorsManualDetachAndActivityLifecycle() {
         assertTrue(previewWanted(true, true, false))
         assertFalse(previewWanted(true, false, false))
@@ -44,6 +68,67 @@ class ProgramHealthTest {
         queue.clear(stats)
         assertEquals(0, queue.size)
         assertEquals(2, stats.performance()[6])
+    }
+
+    @Test fun ordinaryLossDoesNotPauseAnOpenBroadcast() {
+        val tls = javax.net.ssl.SSLHandshakeException("transport interrupted")
+        for (n in listOf(1, 9, 10, 11, 2500)) {
+            for (e in listOf(java.net.SocketException(), java.io.EOFException(), tls,
+                java.net.SocketTimeoutException())) assertTrue(SignalRecovery.retryRelay(true, n, e))
+        }
+        assertFalse(SignalRecovery.retryRelay(false, 10, java.net.SocketException()))
+        assertFalse(SignalRecovery.retryRelay(false, 1, tls))
+        assertFalse(SignalRecovery.retryRelay(true, 10, IllegalStateException()))
+        tls.initCause(java.security.cert.CertificateException())
+        for (e in listOf(tls, RelayPinMismatch(), RelaySessionChanged(),
+            javax.net.ssl.SSLPeerUnverifiedException("invalid"), java.security.cert.CertificateExpiredException()))
+            assertFalse(SignalRecovery.retryRelay(true, 1, e))
+    }
+
+    @Test fun extendedGraceRequiresBothPeers() {
+        val old = "LG-SLATE-60/1LG-STATS/1".toByteArray()
+        assertEquals("lgContinue", SlateProtocol.enable(old, 0))
+        assertEquals("lgRecover", SlateProtocol.enable(old + "LG-OUTAGE-300/1".toByteArray(), 0))
+    }
+
+    @Test fun cameraHoldDoesNotChangeOverlayHealth() {
+        val stats = Stats()
+        stats.put("scene", "html")
+        stats.put("cameraHeld", true)
+        stats.put("overlaySynchronized", true)
+        assertTrue(stats.label().contains("HTML connected"))
+        stats.put("overlaySynchronized", false)
+        assertTrue(stats.label().contains("Waiting for HTML"))
+    }
+
+    @Test fun reconnectScreenWaitsForFifteenSecondsOfContinuousLoss() {
+        val c = CameraContinuity()
+        c.frame(second, true, true, 10, true, true)
+        assertEquals(CameraContinuity.Mode.HOLD, c.frame(second + 1, false, false, 10, true, true))
+        assertEquals(CameraContinuity.Mode.HOLD, c.frame(16 * second - 1, true, true, 10, true, true))
+        assertEquals(CameraContinuity.Mode.SLATE, c.frame(16 * second, true, false, 10, true, true))
+        assertEquals(CameraContinuity.Mode.LIVE, c.frame(17 * second, true, true, 11, true, true))
+        assertEquals(CameraContinuity.Mode.HOLD, c.frame(30 * second, false, false, 11, true, true))
+        assertEquals(CameraContinuity.Mode.LIVE, c.frame(32 * second, true, true, 12, true, true))
+    }
+
+    @Test fun briefCameraGapsNeverAccumulateIntoASlate() {
+        val c = CameraContinuity()
+        repeat(10) {
+            val start = (1 + it * 4) * second
+            val stamp = it.toLong()
+            assertEquals(CameraContinuity.Mode.LIVE, c.frame(start, true, true, stamp, true, true))
+            assertEquals(CameraContinuity.Mode.HOLD, c.frame(start + 3 * second, true, false, stamp, true, true))
+        }
+    }
+
+    @Test fun longCameraGapRequiresFreshImageAndStillHasNightCutoff() {
+        val c = CameraContinuity()
+        c.frame(second, true, true, 1, true, true)
+        assertEquals(CameraContinuity.Mode.SLATE, c.frame(90*second, false, false, 1, true, true))
+        assertEquals(CameraContinuity.Mode.SLATE, c.frame(95*second, true, true, 1, true, true))
+        assertEquals(CameraContinuity.Mode.LIVE, c.frame(96*second, true, true, 2, true, true))
+        assertEquals(CameraContinuity.Mode.STOP, c.frame(277*second, false, false, 2, true, true))
     }
 
     private val second = 1_000_000_000L

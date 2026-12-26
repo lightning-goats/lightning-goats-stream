@@ -23,6 +23,7 @@ internal class Delivery(
     val canBreak get() = active?.writer?.canBreak == true
     val sending get() = active != null
     val broadcast get() = active?.config?.broadcast == true
+    val persistent get() = active?.config?.relay?.openEnded == true
     val relay get() = active?.config?.relay != null
 
     @Synchronized fun camera(hasAudio: Boolean, first: Boolean) {
@@ -58,8 +59,7 @@ internal class Delivery(
         if (afterUs >= 0) sync()
     }
 
-    // Called from the publisher only for a changed session, TLS failure or
-    // exhausted retries. Recovery always requires a fresh TV confirmation.
+    // A trust or session change still requires fresh TV confirmation.
     @Synchronized private fun lost(writer: Publisher) {
         if (active?.writer === writer) pause(true)
     }

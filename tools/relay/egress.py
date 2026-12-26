@@ -156,6 +156,7 @@ class Bridge:
         self.failed = False
         self.connections = self.accepted = self.failures = self.sent = self.received = 0
         self.connected = self.publishing = False
+        self.last_end = 0
         self.last_write = 0
         self.retrans = -1
         self.queue = (0, 0, 0)
@@ -249,10 +250,13 @@ class Bridge:
             copying = [asyncio.create_task(self.pipe(reader, upstream, True)),
                        asyncio.create_task(self.pipe(reply, local, False))]
             done, _ = await asyncio.wait(copying, return_when=asyncio.FIRST_COMPLETED)
-            for job in done:
-                job.result()
+            for job in copying:
+                if job in done:
+                    job.result()
         except (ValueError, OSError, TimeoutError, RuntimeError):
             self.failures += 1
+            if not copying:
+                self.last_end = 1  # provider connection setup
         finally:
             self.connected = self.publishing = False
             tasks = copying + ([observer] if observer else [])
@@ -269,11 +273,24 @@ class Bridge:
     async def pipe(self, reader, writer, outbound):
         tail = b""
         while True:
-            data = await asyncio.wait_for(reader.read(65536), 12 if outbound else 70)
-            if not data:
-                return
-            writer.write(data)
-            await asyncio.wait_for(writer.drain(), 4)
+            # 10s digit identifies the direction. Only fixed numeric codes
+            # leave this worker, never provider errors, addresses or payloads.
+            direction = 10 if outbound else 20
+            writing = False
+            try:
+                data = await asyncio.wait_for(reader.read(65536), 12 if outbound else 70)
+                if not data:
+                    self.last_end = direction + 1
+                    return
+                writing = True
+                writer.write(data)
+                await asyncio.wait_for(writer.drain(), 4)
+            except TimeoutError:
+                self.last_end = direction + (3 if writing else 2)
+                raise
+            except (OSError, ValueError, RuntimeError):
+                self.last_end = direction + (5 if writing else 4)
+                raise
             if outbound:
                 self.sent += len(data)
                 self.last_write = time.monotonic()

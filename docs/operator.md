@@ -31,18 +31,53 @@ LG1 itself must remain running throughout.
 4. Check that LG1 has cleared `reconnecting`, confirm motion and sound at
    both providers, and check HOME's announcement and goal state.
 
-An update break sends a labeled, video-only screen without camera footage or
+An update break sends a labeled screen and silent audio without camera footage or
 payment graphics. Provider costs can continue. Closing the app during this
-break leaves the slate on air until recovery or timeout. An unexpected loss of
-the Shield transport triggers the same bounded protection once LG1 detects it.
-An already running sender can retry automatically. Relaunching the app still
-requires a physical start. A lost network connection can also prevent an
+break leaves the slate on air until recovery or timeout.
+
+## Signal loss during a live broadcast (v33)
+
+Leave the app running during temporary network trouble. An open-ended
+broadcast retries network failures at up to four seconds of backoff between
+attempts, even after ten failures. The TV displays reconnecting status. The
+same paired relay, authenticated session and provider selection are required.
+A changed relay session or failed certificate validation requires operator review.
+
+With v32, LG1 starts a labeled reconnect screen and silent AAC after roughly
+one second without incoming video. It keeps the original input connection
+for up to four seconds and returns to the camera on a fresh keyframe.
+For longer outages it attempts to keep both providers connected for up to
+five minutes, including time already spent on that screen.
+Provider charges can continue. Planned update breaks stay at 60 seconds.
+If the five minutes expire, the Shield keeps trying while the same confirmed
+program remains active. A return after expiry can produce a new broadcast ID.
+Relaunching the app still requires a physical start. During reconnect, the
+Shield sends up to three additional authenticated cancellation attempts.
+Each applies only to that broadcast. A lost network connection can also prevent an
 intentional stop command from reaching LG1. Verify offline status before leaving.
 
 **Pause streaming**, **Stop broadcast** and **Stop and exit** during normal
 transmission request an immediate end. Use those to finish the day.
-A brief camera-only outage is handled separately by the Shield for up to ten
-seconds with the last picture labeled and payment graphics hidden.
+If camera packets continue but the decoded image stops advancing for four
+seconds, the Shield reconnects the camera and decoder. On the Shield Pro,
+adaptive changes restart just the AVC encoder while preserving the timeline,
+audio and relay connection. A few video frames may be skipped at each change.
+
+For recoverable audio or decoder faults, the app reconnects the camera
+and recreates the input codecs. A recoverable encoder failure restarts the
+encoder alone. Each path allows three recoveries per minute. If a new
+bitrate cannot start, the app tries the previous rate once and freezes
+automatic changes until you restart the preview.
+
+For a camera-only outage the Shield keeps the last picture on screen with a
+small **Camera paused** label above the lower-left ticker. The live HTML page,
+including payment graphics, continues over both the held picture and the
+reconnecting screen. The overlay retains its own freshness and safety checks.
+Camera retries follow the normal recovery schedule. Only after
+15 seconds without a fresh picture does the full **Camera reconnecting** screen
+appear. A new frame restores the picture and resets the grace period. Three
+minutes without a fresh picture ends the program to avoid streaming a slate
+all night if camera power goes off. Use Stop when finishing for the day.
 
 ## Turning off the TV
 

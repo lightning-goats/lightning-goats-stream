@@ -248,6 +248,58 @@ class AdaptiveRateTest {
         assertEquals(4000, rate.target)
     }
 
+    @Test fun onlyRepeatedFreshCongestionDownshiftsAndOfflineNeverBoosts() {
+        val signal = ProviderFeedback()
+        val rate = AdaptiveRate(5000)
+        for (sec in 0..125) rate.sample(sec * 1000L, 0)
+        assertEquals(5000, rate.target)
+        fun report(sec: Int, flags: Int, zap: Int = 3) {
+            val ns = sec * 1_000_000_000L
+            signal.receive(ns, 0x4c47, flags, 3, zap)
+            val p = Pressure(session, 0, 0, 0, signal.busy(ns), signal.sustained(ns), signal.clear(ns))
+            rate.update(ns / 1_000_000L, p) { true }
+        }
+        for (sec in 126..135) report(sec, 7, zap = 4)
+        assertEquals(5000, rate.target)
+        report(136, 7)
+        report(137, 7)
+        assertEquals(5000, rate.target)
+        report(140, 7) // prior observations expired
+        report(141, 7)
+        assertEquals(5000, rate.target)
+        report(142, 7)
+        assertEquals(4000, rate.target)
+        for (sec in 143..151) report(sec, 7)
+        assertEquals(4000, rate.target)
+        report(152, 7)
+        assertEquals(3500, rate.target)
+        for (sec in 153..340) report(sec, 5, zap = 4)
+        assertEquals(4000, rate.target)
+        report(341, 5)
+        report(342, 5)
+        assertEquals(5000, rate.target)
+    }
+
+    @Test fun repeatedReconnectionSelectsConservativeRateAndRollbackLocksIt() {
+        val rate = AdaptiveRate(5000)
+        rate.sample(0, 0)
+        rate.update(5000, Pressure(Any(), 0, 0, repeated = true)) { true }
+        assertEquals(3000, rate.target)
+        rate.rollback(4000)
+        rate.update(5010, Pressure(session, 2500, 0)) { fail(); false }
+        assertEquals(4000, rate.target)
+    }
+
+    @Test fun codecFaultBudgetCountsOnlyRecoverableLiveFailures() {
+        val budget = CodecBudget()
+        assertFalse(budget.allow(0, true, false))
+        assertFalse(budget.allow(0, false, true))
+        repeat(3) { assertTrue(budget.allow(it.toLong(), true, true)) }
+        assertFalse(budget.allow(59_999_999_999L, true, true))
+        assertTrue(budget.allow(60_000_000_000L, true, true))
+        assertFalse(budget.allow(60_000_000_000L, true, true))
+    }
+
     @Test fun rejectedChangeDoesNotRetryOrClaimSuccess() {
         val rate = AdaptiveRate(4000)
         var attempts = 0

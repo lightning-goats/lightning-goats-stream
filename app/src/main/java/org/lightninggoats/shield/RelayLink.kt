@@ -80,7 +80,7 @@ internal class RelayIdentity private constructor(private val profile: JSONObject
             tls.enabledProtocols = tls.supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }.toTypedArray()
             tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
             tls.startHandshake()
-            require(MessageDigest.isEqual(tls.session.peerCertificates.first().encoded, der))
+            if (!MessageDigest.isEqual(tls.session.peerCertificates.first().encoded, der)) throw RelayPinMismatch()
             return tls
         } catch (failure: Exception) {
             runCatching { tls.close() }

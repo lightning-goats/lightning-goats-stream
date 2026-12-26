@@ -88,8 +88,13 @@ private fun hardwareCodec(format: MediaFormat, output: Surface?, encode: Boolean
         }
         if (started != null) return started
     }
-    error("No hardware $name")
+    throw CodecUnavailable(name)
 }
+
+internal class CodecUnavailable(name: String) : IllegalStateException("No hardware $name")
+
+internal fun Throwable.retryCodec() = this is CodecUnavailable ||
+    this is MediaCodec.CodecException && (isRecoverable || isTransient)
 
 internal class VideoDecoder(
     track: InputTrack, config: LabConfig, output: Surface, private val timeline: Timeline,
@@ -202,7 +207,7 @@ internal class VideoDecoder(
 }
 
 internal class VideoEncoder(
-    private val stats: Stats, private val publisher: Delivery?, private val local: File?, rate: VideoRate,
+    private val stats: Stats, private val publisher: Delivery?, private val local: File?, rate: VideoRate, private val adaptive: AdaptiveRate?,
     private val fail: (String, Throwable) -> Unit
 ) : Closeable {
     private val codec: MediaCodec
@@ -211,13 +216,18 @@ internal class VideoEncoder(
     private val worker = Thread(::drain, "G1-AVC")
     private val buffers = if (local == null) EncodedBuffers(true) else null
     private val videoWindow = VideoWindow()
-    private val adaptive = if (rate.adaptive) AdaptiveRate(rate.ceiling) else null
+    private val restartForRate: Boolean
+    @Volatile var reconfigure = false
+        private set
 
     private fun adjust(now: Long) {
         val controller = adaptive ?: return
+        if (reconfigure) return
         val pressure = publisher?.pressure(now)
         controller.update(now / 1_000_000L, pressure) { kbps ->
-            // Stay on the last accepted setting if the hardware rejects a change.
+            // Shield OMX accepts dynamic bitrate requests but keeps encoding at
+            // the initial rate. Publish the handoff only after update commits.
+            if (restartForRate) return@update true
             try {
                 codec.setParameters(Bundle().apply {
                     putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, kbps * 1000)
@@ -231,15 +241,20 @@ internal class VideoEncoder(
             }
         }
         stats.pressure(pressure, controller)
+        if (restartForRate && controller.target != stats.targetKbps) {
+            stats.increment("rateChanges")
+            reconfigure = true
+        }
     }
 
     init {
         stats.put("ceilingKbps", rate.ceiling)
         stats.put("adaptive", rate.adaptive)
-        stats.videoTarget(rate.kbps)
+        val initial = adaptive?.target ?: rate.kbps
+        stats.videoTarget(initial)
         val format = MediaFormat.createVideoFormat(AVC, WIDTH, HEIGHT).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, SURFACE)
-            setInteger(MediaFormat.KEY_BIT_RATE, rate.kbps * 1000)
+            setInteger(MediaFormat.KEY_BIT_RATE, initial * 1000)
             setInteger(MediaFormat.KEY_BITRATE_MODE, CBR)
             setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
@@ -250,6 +265,7 @@ internal class VideoEncoder(
         }
         val started = hardwareCodec(format, null, true, stats)
         codec = started.codec
+        restartForRate = local == null && shieldAvc(android.os.Build.DEVICE, codec.name, true)
         input = checkNotNull(started.input)
         try {
             worker.start()
@@ -267,6 +283,7 @@ internal class VideoEncoder(
     private fun drain() {
         var mux: MediaMuxer? = null
         var track = -1
+        var header: ByteArray? = null
         val info = MediaCodec.BufferInfo()
         try {
             if (local != null) mux = MediaMuxer(local.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -275,6 +292,7 @@ internal class VideoEncoder(
                 if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val format = codec.outputFormat
                     stats.put("encoded", Capabilities.format(format))
+                    if (publisher != null) header = avcHeader(format)
                     publisher?.format(true, format)
                     if (mux != null) {
                         track = mux.addTrack(format)
@@ -301,6 +319,7 @@ internal class VideoEncoder(
                         val now = System.nanoTime()
                         val target = stats.targetKbps
                         videoWindow.sample(now, sample.size, target)?.let { stats.videoRate("encodedKbps", target, it) }
+                        if (sample.key) sample.avc = header
                         publisher?.offer(sample)
                         adjust(now)
                         if (mux != null) {
@@ -320,7 +339,7 @@ internal class VideoEncoder(
     }
 
     override fun close() {
-        runCatching { codec.signalEndOfInputStream() }
+        if (worker.isAlive) runCatching { codec.signalEndOfInputStream() }
         worker.join(1500)
         running.set(false)
         worker.join(250)

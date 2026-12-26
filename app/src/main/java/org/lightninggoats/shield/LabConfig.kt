@@ -204,8 +204,11 @@ internal class Stats {
         "playoutLeadUs", "lateDecode", "repeats", "missed", "monitorDrops", "audioOverflow",
         "encodedKbps", "sentKbps", "cameraHolds", "cameraResumes", "heldFrames", "audioOverlapPackets",
         "ceilingKbps", "targetVideoKbps", "rateChanges", "oldestMs", "ackOverdueMs", "publishOverflows",
-        "publishRetries", "sentVideo", "sentVideoBytes", "sentAudio", "receipts", "swaps", "htmlFrames",
+        "relayHandshakeFailures", "relayTransportFailures", "publishRetries", "sentVideo", "sentVideoBytes", "sentAudio", "receipts", "swaps", "htmlFrames",
         "youtubeQueue", "zapQueue", "youtubeBusyReports", "zapBusyReports", "pacedKeyframes", "pacingCreditUs",
+        "inputCodecResets", "encoderResets", "rateRollbacks",
+        "decoderWatchdogs", "rateRestarts", "relayDenied", "relaySessionChanged", "relayTimeouts",
+        "relayIoErrors", "relayProtocolErrors", "stopRetries",
         "cameraWatchdogs", "headlessTransitions", "discardedVideo", "directRenderFrames", "rendered", "overlayLatches", "overlayRepeats",
         "realtimeEncoder", "realtimeDecoder", "realtimeFallbackEncoder", "realtimeFallbackDecoder",
         "lowLatencyAdvertised", "decodePastTarget", "previewSwapOverFrame",
@@ -305,7 +308,6 @@ internal class Stats {
     @Synchronized fun label(stopped: Boolean = false): String {
         if (!stopped && data.optString("scene") == "html" && !data.has("error")) {
             val overlay = when {
-                data.optBoolean("cameraHeld") -> "HTML hidden"
                 data.optBoolean("overlaySynchronized") -> "HTML connected"
                 else -> "Waiting for HTML"
             }

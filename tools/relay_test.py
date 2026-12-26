@@ -130,6 +130,8 @@ def synthetic_client(lab, *, token=None, app=SCENES[True], command="publish", tr
             for kind, _, _, payload in incoming:
                 if kind in (5, 6):
                     continue
+                if kind == 20 and b"NetStream.Publish.Denied" in payload:
+                    raise EOFError
                 if kind == 20 and decode(io.BytesIO(payload)) == name:
                     return
                 raise RunError("Unexpected private gateway response")
@@ -145,12 +147,12 @@ def synthetic_client(lab, *, token=None, app=SCENES[True], command="publish", tr
         yield conn
 
 
-def feed(lab, seconds=10, fault=True, *, path=CACHE, kbps=3000, audio_gap_ms=None, continuity=False, stop=False, update=False):
+def feed(lab, seconds=10, fault=True, *, path=CACHE, kbps=3000, audio_gap_ms=None, continuity=False, stop=False, update=False, resilient=False, owner=b""):
     """Replay compressed synthetic packets. No camera, platform credentials or watcher."""
     with synthetic_client(lab) as conn, av.open(str(path)) as source:
-        if continuity:
-            from relay.continuity import ENABLE, END, BREAK
-            send(conn, 20, ENABLE[3], 1)
+        if continuity or resilient:
+            from relay.continuity import ENABLE, END, BREAK, RECOVER
+            send(conn, 20, (RECOVER if resilient else ENABLE)[3] + owner, 1)
         media(conn, 18, 0, HEADERS[kbps])
         media(conn, 9, 0, b"\x17\0\0\0\0" + source.streams.video[0].codec_context.extradata)
         media(conn, 8, 0, b"\xaf\0" + source.streams.audio[0].codec_context.extradata)
@@ -174,7 +176,7 @@ def feed(lab, seconds=10, fault=True, *, path=CACHE, kbps=3000, audio_gap_ms=Non
                 if audio_gap_ms and audio_gap_ms[0] <= stamp < audio_gap_ms[1]:
                     continue
                 media(conn, 8, stamp, b"\xaf\x01" + bytes(packet))
-        if continuity and (stop or update):
+        if (continuity or resilient) and (stop or update):
             send(conn, 20, (END if stop else BREAK)[3], 1)
         time.sleep(.2)
         return {"before": before, "during": during, "after": lab.health()}

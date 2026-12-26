@@ -9,7 +9,7 @@ Before opening the camera, use **Settings → Bitrate** to change the shared vid
 1. Wait for camera power. On the TV open **Lightning Goats Stream → Camera preview**. Verify current video, ticker, both receiving codes and sound. A fresh preview starts with the TV muted. Camera audio goes to viewers even if TV sound is muted.
 2. Keep the prior OBS publisher and other announcement watchers off. Confirm the desired broadcast, visibility, matching reusable key, auto-start and auto-stop settings in YouTube Studio. A public lookup cannot see every private or unlisted broadcast. Check available zap.stream credit. Basic currently uses unencrypted RTMP from LG1 to zap.stream. On that final leg the key and video are exposed on the network.
 3. From preview press **OK → Left → Go live… → OK**. Review the destination names, camera audio, notes and plaintext warning. Select **Start broadcast** and press OK. The choice defaults to Cancel. Back hides the panel. Keep the app open. See [TV power and remote controls](operator.md#turning-off-the-tv). Turning off the TV can leave you live.
-4. Use **Pause streaming** to keep the preview. Resume requires a fresh confirmation and may create a new YouTube broadcast. Stop on the TV to finish. If camera power goes off, sustained loss of video stops the program after about ten seconds. Loss of the very first picture has a separate startup timeout. The relay remains ready and the next start is manual. Check both providers are ended and end the broadcast in Studio if necessary. Leave HOME running through goal retirement.
+4. Use **Pause streaming** to keep the preview. Resume requires a fresh confirmation and may create a new YouTube broadcast. Stop on the TV to finish. An open-ended broadcast tolerates up to three minutes without a fresh camera frame. In v33 the last picture stays visible for 15 seconds, with a small pause label and the live HTML overlay. See [signal recovery](operator.md#signal-loss-during-a-live-broadcast-v33). Loss of the very first picture has a separate startup timeout. The relay remains ready and the next start is manual. Check both providers are ended and end the broadcast in Studio if necessary. Leave HOME running through goal retirement.
 
 ## Adaptive video
 
@@ -18,10 +18,11 @@ Select **Settings → Bitrate → Auto 2.5–4 Mbps** before preview. This is th
 Auto tracks the oldest queued packet and overdue LG1 acknowledgements. LG1 acknowledges about every megabyte. The timer starts after enough bytes have been written for an acknowledgement to be due. It sees congestion hidden by intermediate buffers but cannot measure viewer playback or either downstream provider.
 
 - After 500 ms at or above 700 ms of delay, or immediately at 1.3 s, step down through 3.5, 3 and 2.5 Mbps. The normal cooldown is 1.5 s. At 2.4 s or a queue overflow, go straight to 2.5 Mbps.
+- In v32, three consecutive reports of sustained backlog on an active provider cause a one-step reduction. A second reconnect within a minute can reduce the target to 3 Mbps or lower. These adjustments have a ten-second cooldown. An offline destination alone cannot force a reduction. The optional 5 Mbps boost requires fresh clear reports from both destinations.
 - Starting with v18, recovery below 4 Mbps takes 30 seconds per step. The optional 4 to 5 Mbps step takes 120 seconds. Local queue delays above 200 ms must stay below 700 ms, last less than one second each and occupy at most 25% of the interval. The queue must drain to 200 ms or less before the rate increases. An LG1 acknowledgment overdue by more than 200 ms, a sample gap over one second, an overflow or a breached limit restarts qualification. A connection change or rate change also resets qualification. The higher ceiling remains experimental.
 - To revert, stop the program and select fixed 4 Mbps, or 3 Mbps for additional headroom. Other fixed options are 1.5, 2, 2.5, 5 and 6.8 Mbps.
 
-For an isolated hardware check, select Auto 2.5–4 and leave the TV in standby inside the app. Run `.private/venv/bin/python tools/check_adaptive.py` on the configured workstation, optionally with `--deep`. The test uses a disposable lab grant, an RTSP fixture and two loopback receivers. It ends the test and leaves the TV off air.
+For an isolated hardware check, select Auto 2.5–4 and leave the TV in standby inside the app. Run `.private/venv/bin/python tools/check_adaptive.py` on the configured workstation, optionally with `--deep` for uplink congestion or `--provider` for simulated zap.stream backlog. The test uses a disposable lab grant, an RTSP fixture and two loopback receivers. It ends the test and leaves the TV off air.
 
 ### v29 bitrate recovery
 
@@ -154,3 +155,16 @@ python3 -B -c 'from studio import integrity; from relay.install_station import i
 Staging updates changes the laptop release selection but leaves installed services on the previous directories. Preserve those directories and the matching laptop release files. Review unit paths and hashes and perform any switch during a disarmed maintenance interval. Keep the private station data and original signing identity. Check the idle signal after switching. The deployed LG1 service selects the current bundle through `30-tv-remote.conf` in its systemd drop-in directory. Roll back only while held by reverting this drop-in, reloading the systemd manager and restarting the dedicated relay. The earlier service uses timed sessions and requires its matching laptop tools. Never restart system nginx to update this relay.
 
 To withdraw the installed services, first disarm and confirm retirement. On HOME use `sudo systemctl disable --now lightning-goats-announcer.service lightning-goats-passage.service`. On LG1 use `sudo systemctl disable --now lightning-goats-relay.service`. Verify the private ports closed. Only remove the exact owned allowances. On this installation all five rule entries were newly created, including the two runtime and two permanent LG1 entries. From each installed bundle inspect `relay.install_station.firewall` against its private network profile before using the matching removal commands. Preserve any subsequently shared rule. No reload of the system web proxy or firewall is needed. Use the previously accepted LG1 routes only after review via `python3 -B studio.py restore` while disarmed. Never resume OBS while this publisher or watcher can still act.
+
+### v31 disconnect diagnostics
+
+The private LG1 relay journal and health snapshot include numeric `last_end`
+codes. Zero means no recorded end since launch. On the Shield leg, 1 means
+stop, 2 planned break, 3 timeout, 4 transport loss, 5 forwarding failure and
+6 invalid media or protocol. Check watchdog counts alongside transport loss.
+For each provider, 1 means connection setup failed. The tens digit indicates
+traffic from nginx to provider (1) or provider to nginx (2). The units digit
+indicates EOF (1), read timeout (2), write timeout (3), read error (4) or
+write error (5). These describe the observed socket event. They cannot
+establish why the remote peer closed. The paired Shield reports queue and
+receipt counters once per second. The 24-hour history retains minute peaks.

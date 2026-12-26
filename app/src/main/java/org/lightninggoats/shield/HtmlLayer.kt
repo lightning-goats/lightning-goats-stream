@@ -188,7 +188,7 @@ internal class HtmlLayer(
 
     private val paintNext = Runnable { paint() }
 
-    fun latch(allowDisplay: Boolean): Boolean {
+    fun latch(): Boolean {
         if (arrived.getAndSet(false)) {
             source.updateTexImage()
             source.getTransformMatrix(transform)
@@ -204,7 +204,7 @@ internal class HtmlLayer(
             if (!main.post(paintNext)) pending.set(false)
         }
         val now = System.nanoTime()
-        val shown = allowDisplay && health.visible(now, latched)
+        val shown = health.visible(now, latched)
         if (shown) stats.increment("htmlFrames")
         return shown
     }

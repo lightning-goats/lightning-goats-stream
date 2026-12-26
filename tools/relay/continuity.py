@@ -7,7 +7,11 @@ import time
 from .publisher import LocalPublisher
 from .rtmp import amf, MAX_MESSAGE
 
+# One encoded zero PCM block, AAC-LC stereo 44.1 kHz, 1024 samples.
+SILENCE = bytes.fromhex("af01211004608c1c")
 CAPABILITY = b"LG-SLATE-60/1"
+OUTAGE = b"LG-OUTAGE-300/1"
+RECOVER = (20, 1, 0, amf("lgRecover"))
 ENABLE = (20, 1, 0, amf("lgContinue"))
 BREAK = (20, 1, 0, amf("lgBreak"))
 END = (20, 1, 0, amf("lgEnd"))
@@ -50,6 +54,20 @@ def parameters(header):
     return bytes(result)
 
 
+def updated_parameters(payload, previous):
+    # On encoder replacement the Shield prepends one SPS/PPS pair to
+    # the IDR. Retain it for the next handover on this same socket.
+    if payload[:5] != b"\x17\x01\0\0\0":
+        return previous
+    pos = 5
+    for kind in (7, 8):
+        size = int.from_bytes(payload[pos:pos+4], "big")
+        if not 0 < size <= 65535 or pos + 4 + size > len(payload) or payload[pos+4] & 31 != kind:
+            return previous
+        pos += 4 + size
+    return payload[5:pos]
+
+
 class Continuity:
     """Only the ingress worker or the slate worker can own output at one time."""
     def __init__(self, gateway, seconds):
@@ -62,6 +80,10 @@ class Continuity:
         self.holding = threading.Event()
         self.resumes = self.holds = 0
         self.deadline = 0
+        self.early = False
+        self.last_input = 0
+        self.last_video = 0
+        self.early_holds = 0
 
     def take(self):
         # Header validation and a real IDR must precede a handover. The listener
@@ -71,6 +93,7 @@ class Continuity:
             self.thread.join()
             self.thread = None
         self.holding.clear()
+        self.early = False
         if self.output and time.monotonic() >= self.deadline:
             self.close()
         return self.output is not None
@@ -80,6 +103,8 @@ class Continuity:
         prefix = parameters(headers[1]) if enabled else b""
         if self.holding.is_set() and (not enabled or headers[2] != self.audio_header):
             raise ValueError("Incompatible handover")
+        self.audio_floor = 0
+        self.source_parameters = prefix
         if self.take():
             self.offset = self.last + 34
             self.prefix = prefix
@@ -104,7 +129,22 @@ class Continuity:
             self.close()
             raise
 
+    def resume_input(self, stamp, now):
+        # A stalled TCP sender can deliver an entire old GOP in one burst.
+        # Require an IDR near the current source clock. Audio follows the IDR.
+        if stamp - self.last_video < (now - self.last_input) * 1000 - 350:
+            return False
+        if not self.take():
+            raise ConnectionError("Slate ended")
+        self.audio_floor = stamp
+        self.offset = self.last + 34 - stamp
+        self.prefix = self.source_parameters
+        self.resumes += 1
+        return True
+
     def forward(self, kind, stamp, payload):
+        if kind == 9 and self.source_parameters and payload[0] == 23:
+            self.source_parameters = updated_parameters(payload, self.source_parameters)
         if kind == 9 and self.prefix:
             payload = payload[:5] + self.prefix + payload[5:]
             self.prefix = b""
@@ -114,11 +154,26 @@ class Continuity:
         self.output.forward(kind, timestamp, payload)
         self.last = max(self.last, timestamp)
         self.gateway.last_packet = time.monotonic()
+        if kind == 9:
+            self.last_video = stamp
+            self.last_input = self.gateway.last_packet
         return payload
 
-    def hold(self):
+    def hold(self, *, outage=False, early=False, silence=False):
         now = time.monotonic()
-        self.deadline = min(now + self.seconds, self.gateway.until)
+        # A deliberate app replacement keeps its original one-minute limit.
+        seconds = 300 if outage else self.seconds
+        until = min(now + seconds, self.gateway.until)
+        if self.early:
+            # Keep the same writer when the socket watchdog fires. A planned
+            # break can shorten, but never extend, an existing deadline.
+            self.deadline = min(self.deadline, until)
+            self.early = False
+            return
+        self.deadline = until
+        self.early = early
+        self.early_holds += int(early)
+        self.silence = silence and self.audio_header.startswith(b"\xaf\x00\x12\x10")
         self.wake.clear()
         self.holding.set()
         self.holds += 1
@@ -128,7 +183,10 @@ class Continuity:
     def _slate(self):
         start = time.monotonic()
         base = self.last + 33
-        i = 0
+        if self.silence:
+            # Account for time already spent waiting for the missing input.
+            base = max(base, self.last + round((start - self.gateway.last_packet) * 1000))
+        i = audio = 0
         try:
             while not self.gateway.stop.is_set():
                 due = min(self.deadline, start + i / 30)
@@ -137,6 +195,9 @@ class Continuity:
                 if time.monotonic() >= self.deadline:
                     break
                 stamp = base + (i * 1000 + 15) // 30
+                while self.silence and (at := base + (audio * 1024000 + 22050) // 44100) <= stamp:
+                    self.output.forward(8, at, SILENCE)
+                    audio += 1
                 self.output.forward(9, stamp, self.frames[i % 30])
                 self.last = stamp
                 self.gateway.last_packet = time.monotonic()
@@ -154,6 +215,7 @@ class Continuity:
             g.permitted.clear()
         g.ready.clear()
         self.holding.clear()
+        self.early = False
         if self.output:
             self.output = None
             self.stack.close()
